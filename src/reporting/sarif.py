@@ -1,7 +1,9 @@
-"""SARIF 2.1.0 export (GitHub code scanning, VS Code, Azure DevOps ...): vulnerabilities, pipeline and package-risk findings."""
+"""SARIF 2.1.0 export (GitHub code scanning, VS Code, Azure DevOps ...): vulnerabilities and every non-CVE finding."""
 from __future__ import annotations
 
 from typing import Any
+
+from stackparity import __version__
 
 LEVEL = {"CRITICAL": "error", "HIGH": "error", "MEDIUM": "warning", "LOW": "note", "INFO": "note", "INFORMATIONAL": "note", None: "warning"}
 SECURITY_SEVERITY = {"CRITICAL": "9.5", "HIGH": "8.0", "MEDIUM": "5.5", "LOW": "3.0", "INFO": "1.0", "INFORMATIONAL": "1.0"}
@@ -11,7 +13,7 @@ def _loc(path: str, line: int = 1) -> dict:
     return {"physicalLocation": {"artifactLocation": {"uri": (path or "unknown").replace("\\", "/")}, "region": {"startLine": max(int(line or 1), 1)}}}
 
 
-def to_sarif(r: dict, version: str = "2.2") -> dict[str, Any]:
+def to_sarif(r: dict, version: str = __version__) -> dict[str, Any]:
     risks = {a["finding_id"]: a for a in r.get("risk_assessments", [])}
     inv = r.get("investigations") or {}
     rules: dict[str, dict] = {}
@@ -42,8 +44,21 @@ def to_sarif(r: dict, version: str = "2.2") -> dict[str, Any]:
             results.append({"ruleId": f["rule_id"], "level": LEVEL.get(f["severity"], "warning"), "message": {"text": f"{f['title']}. {f['why']} Fix: {f['remediation']}"[:1900]}, "locations": [_loc(f["file"], f["line"])],
                             "partialFingerprints": {"guardianFinding": f"{f['rule_id']}:{f['file']}:{f.get('subject', '')[:60]}"},
                             "properties": {"priority": a.get("priority"), "risk": a.get("label"), "evidence": [f["evidence_id"]] if f.get("evidence_id") else [], "kind": kind}})
+    from core.finding_schema import normalize_all_findings
+    for f in normalize_all_findings(r):
+        if not f["non_cve"] or f["source_engine"] in ("pipeline_analysis", "package_risk"):
+            continue  # vulnerabilities, pipeline and package-risk results were added above
+        ev = (f.get("evidence") or [{}])[0]
+        rid = f.get("rule_id") or f"{f['source_engine']}/{f['category']}"
+        sev = None if f["severity"] == "UNKNOWN" else f["severity"]
+        fix = (f.get("remediation") or {}).get("summary") or ""
+        rule(rid, f["title"], f.get("description") or f["title"], fix, sev)
+        results.append({"ruleId": rid, "level": LEVEL.get(sev, "warning"), "message": {"text": f"{f['title']}. {f.get('description') or ''}"[:1900]},
+                        "locations": [_loc(ev.get("file_path"), ev.get("line"))],
+                        "partialFingerprints": {"stackparityFinding": f"{f['source_engine']}:{f['finding_id']}:{ev.get('file_path') or ''}"},
+                        "properties": {"kind": f["category"], "classification": f["classification"], "confidence": f["confidence"]}})
     repo = r.get("repo", {})
     return {"$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0",
-            "runs": [{"tool": {"driver": {"name": "SC Guardian", "version": version, "informationUri": repo.get("url") or "", "rules": list(rules.values())}},
+            "runs": [{"tool": {"driver": {"name": "StackParity", "version": version, "informationUri": repo.get("url") or "", "rules": list(rules.values())}},
                       "results": results,
-                      "properties": {"repository": repo.get("url"), "commit": repo.get("commit_sha"), "generatedBy": "evidence-gated agents; verdicts cite evidence ids"}}]}
+                      "properties": {"repository": repo.get("url"), "commit": repo.get("commit_sha"), "generatedBy": "evidence-gated agents; verdicts cite evidence ids", "coverage": r.get("coverage")}}]}

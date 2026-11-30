@@ -1,6 +1,6 @@
 """CycloneDX 1.6 VEX (Vulnerability Exploitability eXchange) from the Investigator's evidence-backed verdicts and analyst decisions.
 
-Mapping is deliberately conservative: the Guardian never states ``not_affected`` from absence of an import alone (that is only "no static
+Mapping is deliberately conservative: StackParity never states ``not_affected`` from absence of an import alone (that is only "no static
 evidence"); such findings stay ``in_triage`` with the detail spelled out. Only an explicit analyst decision can set ``false_positive``.
 """
 from __future__ import annotations
@@ -8,6 +8,8 @@ from __future__ import annotations
 import time
 import uuid
 from typing import Any, Optional
+
+from stackparity import __version__
 
 STATE = {"exploitable_likely": "exploitable", "reachable": "exploitable", "possibly_reachable": "in_triage", "test_only": "in_triage", "no_import_evidence": "in_triage", "needs_review": "in_triage"}
 DETAIL = {"exploitable_likely": "The application imports the package and exploitation signals (KEV/EPSS/CVSS) are strong.", "reachable": "The application's own code imports the vulnerable package.",
@@ -50,6 +52,6 @@ def to_vex(r: dict, decisions: Optional[dict[str, dict]] = None) -> dict[str, An
                                      {"name": "sc-guardian:evidence", "value": ",".join((i.get("evidence_ids") or [])[:8])}]})
     repo = r.get("repo", {})
     return {"bomFormat": "CycloneDX", "specVersion": "1.6", "serialNumber": f"urn:uuid:{uuid.uuid4()}", "version": 1,
-            "metadata": {"timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "tools": {"components": [{"type": "application", "name": "sc-guardian", "version": "2.2"}]},
+            "metadata": {"timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "tools": {"components": [{"type": "application", "name": "stackparity", "version": __version__}]},
                          "component": {"type": "application", "name": repo.get("name", "repository"), "version": (repo.get("commit_sha") or "")[:12]}},
             "vulnerabilities": vulns}
