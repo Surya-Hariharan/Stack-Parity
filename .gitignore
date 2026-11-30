@@ -1,0 +1,54 @@
+# ==============================================================================
+# StackParity — Public-Safe .gitignore
+# Prevents main codebase, core logic, workflows, and internal docs from being committed.
+# ==============================================================================
+
+# Main codebase, core logic, tests & packaging
+src/
+tests/
+app.py
+policies/
+pyproject.toml
+requirements.txt
+pytest.ini
+dist/
+build/
+*.egg-info/
+
+# Workflows & CI/CD automation
+.github/
+.streamlit/
+
+# Docs: hide everything in docs/ (including docs/internal/) except the public view folder (docs/public/)
+docs/*
+docs/internal/
+!docs/public/
+!docs/public/**
+
+# Python artifacts & virtual environments
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+.venv/
+venv/
+
+# Local config, secrets & application state
+.env
+.env.*
+!.env.example
+scanner.toml
+stackparity.toml
+.stackparity/
+.sc-guardian/
+
+# Runtime data (clones, cache DB, generated SBOMs/reports/graphs)
+.workspaces/
+data/
+artifacts/
+
+# IDE & OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
