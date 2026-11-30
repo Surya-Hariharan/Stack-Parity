@@ -4,13 +4,22 @@
 # ==============================================================================
 
 # Main codebase, core logic, tests & packaging
-src/
+# Expose only public package metadata, schemas, and entry-point stubs
+src/*
+!src/stackparity/
+src/stackparity/*
+!src/stackparity/__init__.py
+!src/stackparity/cli.py
+!src/core/
+src/core/*
+!src/core/__init__.py
+!src/core/models.py
+!src/core/finding_schema.py
+
 tests/
 app.py
-policies/
-pyproject.toml
-requirements.txt
-pytest.ini
+policies/*
+!policies/default.yaml
 dist/
 build/
 *.egg-info/
