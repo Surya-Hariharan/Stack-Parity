@@ -1,129 +1,131 @@
 # StackParity
 
-**CLI-first, local-first software supply-chain security platform** with CVE and non-CVE detection, dependency graphs, isolated Git worktree remediation, human-approved pull requests, and an optional localhost dashboard.
+StackParity is a local-first software supply-chain security tool. It inventories dependencies, correlates known vulnerabilities, detects selected non-CVE risks, and helps you review and validate remediations before applying them or opening a pull request.
 
-> This public repository holds the dashboard source, schemas, exporters, ecosystem registry and CLI entry point. Building a runnable distribution requires the full engine workspace.
+Scans are read-only. Remediations require explicit approval, and pull requests are never merged automatically.
 
----
+## Capabilities
+
+- Generates and validates CycloneDX software bills of materials (SBOMs).
+- Builds dependency graphs and identifies known vulnerabilities using OSV; deep scans can also consult NVD, CISA KEV, and package registries.
+- Detects selected non-CVE risks, including suspicious dependency changes, source-code patterns, and infrastructure or CI configuration issues.
+- Reports analysis coverage and limitations, so skipped or incomplete checks are not presented as clean results.
+- Proposes dependency and source/configuration changes with evidence, compatibility notes, and reviewable diffs.
+- Validates approved changes in a temporary Git worktree. Writing changes to your checkout and publishing a pull request each require explicit authorization.
+- Provides a CLI and an optional dashboard that use the same scan and remediation records.
+
+Coverage varies by ecosystem and input files. Check the [support matrix](docs/public/support-matrix.md) before relying on a particular analysis.
+
+## Requirements
+
+- Python 3.11 or later.
+- Git for repository operations and worktree-based remediation.
+- Optional: Node.js and npm to build the dashboard frontend from source.
+- Optional: Docker to run project tests during remediation validation.
+- Optional: GitHub CLI (`gh`) to publish pull requests.
+- Optional scanners and integrations, such as Syft, Trivy, or Semgrep, can extend analysis; they are not required for the built-in scan workflow.
 
 ## Installation
 
-StackParity is a Python package (Python 3.11 or newer) with one command, `stackparity`. Core scanning and remediation need no Syft, Trivy, Docker, Node.js, Streamlit or AI key; those are optional.
+When a StackParity release is available from your configured Python package index, install it with an isolated tool installer:
 
 ```bash
-pipx install stackparity            # recommended: isolated from your projects' environments
-uv tool install stackparity         # alternative
-pip install stackparity             # into the current environment
+pipx install stackparity
+# or
+uv tool install stackparity
 ```
 
-Optional extras:
+For development from a source checkout:
 
 ```bash
-pipx install "stackparity[dashboard]"          # localhost dashboard (Starlette + Uvicorn)
-pipx inject stackparity starlette uvicorn      # add it to an existing pipx install
-pip install "stackparity[legacy-dashboard]"    # legacy Streamlit dashboard
+python -m venv .venv
+# Windows PowerShell:
+.\.venv\Scripts\Activate.ps1
+# macOS/Linux:
+# source .venv/bin/activate
+
+python -m pip install --upgrade pip
+python -m pip install -e ".[dev,dashboard]"
+npm --prefix frontend ci
+npm --prefix frontend run build
 ```
 
-These commands apply once a release is published to PyPI. Until then, build and install the wheel locally:
+The Python install provides the CLI and engine. The final two commands build the browser dashboard assets; omit the `dashboard` extra and frontend build if you do not need the dashboard. For development and test conventions, see [Contributing](CONTRIBUTING.md).
+
+## Quick start
+
+Run these commands from the repository you want to inspect:
 
 ```bash
-npm --prefix frontend ci && npm --prefix frontend run build   # compiled dashboard assets
-python -m pip install hatchling && python -m hatchling build  # dist/stackparity-<version>-py3-none-any.whl and .tar.gz
-pipx install dist/stackparity-0.1.0-py3-none-any.whl
-```
-
-The wheel installs only the `stackparity` package (its engine lives under `stackparity/_engine`), so it cannot shadow modules of the environment it is installed into. Upgrade with `pipx upgrade stackparity` or `uv tool upgrade stackparity`; remove with `pipx uninstall stackparity` or `uv tool uninstall stackparity`. Scan history stays in `~/.stackparity` until you delete it.
-
-> This public repository holds the dashboard source, schemas, exporters, ecosystem registry and CLI entry point. Building a runnable distribution requires the full engine workspace.
-
----
-
-## Quickstart
-
-```bash
-cd your-repository
-stackparity doctor                 # environment, optional tools, extras
-stackparity scan                   # read-only scan of the current repository
+stackparity doctor
+stackparity scan
 stackparity findings --severity critical,high
-stackparity inspect VULN-001       # evidence and dependency paths
-stackparity fix --interactive      # review each exact change: approve, reject, skip
-stackparity fix --apply            # validate the approved changes in a temporary worktree
-stackparity pr                     # preview, confirm, push, open a GitHub PR (never merged)
-stackparity dashboard              # same data and decisions in the browser (127.0.0.1)
+stackparity inspect VULN-001
+stackparity fix --interactive
+stackparity fix --apply
 ```
 
-Or run the guided flow, which uses the same services and asks before every change:
+`fix --interactive` records your decisions. `fix --apply` validates approved changes in an isolated worktree; it does not modify your checkout. To apply validated changes to your checkout, use:
 
 ```bash
-stackparity run
+stackparity fix --apply --to-working-tree
 ```
 
-CI/CD:
+Opening a pull request is a separate, explicitly authorized operation:
 
 ```bash
-stackparity scan --non-interactive --policy default --require-complete --format sarif --out stackparity.sarif
-stackparity scan --non-interactive --format json --out result.json
-stackparity fix --approve REM-001 --reason "change ticket 123" && stackparity pr --non-interactive --yes
+stackparity pr
 ```
 
-Non-interactive runs never wait for input and never treat a missing answer as consent.
+StackParity uses your Git configuration and GitHub CLI authentication for publishing. It displays the proposed PR and asks before pushing and opening it. It never merges.
 
----
+For a guided workflow, run `stackparity run`. For command-specific options, see the [CLI reference](docs/public/cli-reference.md).
 
-## What a scan does
+## Scanning modes and data
 
-`stackparity scan` inspects the target, plans the stages that apply to it, and runs them: dependency extraction, CycloneDX SBOM generation and validation, optional registry metadata, the dependency graph, advisory matching, non-CVE analysis, risk scoring, remediation planning, policy evaluation and persistence. Nothing from the scanned repository is executed.
+- `stackparity scan --deep` enables additional advisory and registry lookups and always performs a fresh scan.
+- `stackparity scan --offline` disables network access. Vulnerability sources that were not queried are reported as **not assessed**, not as having no vulnerabilities.
+- `stackparity scan --no-ai` disables optional LLM reasoning; AI is off by default. `--ai` requires a configured provider key.
+- Scan results, reports, SBOMs, and temporary workspaces are stored under `~/.stackparity` by default. Set `STACKPARITY_HOME` to use another application directory.
 
-| Mode | Behaviour |
+Online checks may send package names and versions to the selected advisory or registry services. Enabling AI may send relevant finding context to the configured model provider. Review the [security model and AI notes](docs/public/security-and-ai.md) before enabling network services or AI for sensitive repositories.
+
+## CI
+
+Use non-interactive mode for automation. A missing prompt response is never treated as approval:
+
+```bash
+stackparity scan --non-interactive --policy default --require-complete \
+  --format sarif --out stackparity.sarif
+```
+
+| Exit code | Meaning |
 |---|---|
-| `scan` | OSV advisory matching, all local analysis, remediation planning. A stored scan of the same commit may be reused (remote targets). |
-| `scan --deep` | Also queries NVD, CISA KEV and package registries (including transitive resolution for some manifest-only projects). Always rescans. |
-| `scan --offline` | No network. Known vulnerabilities are reported as **not assessed**, never as zero. |
-
-Every result records its **coverage**: what was assessed, partially assessed or skipped. The terminal summary, reports, policy result and dashboard all show it.
-
-- **Detection**: OSV/NVD/KEV/EPSS correlation; typosquatting, package-risk, lockfile-history and suspicious-change analysis; Python AST taint analysis and pattern rules for several languages; optional Semgrep; Dockerfile, Compose, Kubernetes, Terraform and CI workflow rules.
-- **Finding classes**: confirmed vulnerability, observed change, heuristic flag and configuration risk are kept distinct.
-- **Remediation**: dependency upgrades and pins plus line-level source and configuration fixes, each with evidence, an exact diff, compatibility risk and alternatives. Each change needs its own approval, which is invalidated if the patch or the affected files change. Approved changes are validated in a temporary Git worktree, then written to your checkout or published as a pull request only after a further confirmation. See [Remediation & Pull Requests](docs/public/remediation-and-prs.md).
-- **Support levels**: each detected technology is labelled `supported`, `partial`, `detected-but-unsupported` or `unknown`. See the [support matrix](docs/public/support-matrix.md). StackParity does not cover every framework or ecosystem.
-
----
-
-## CI/CD Exit Codes
-
-| Code | Meaning |
-|---|---|
-| `0` | Scan completed / policy gate passed |
-| `1` | Policy gate failed (`--policy`), validation failed, or nothing approved to publish |
-| `2` | Execution or configuration error, or incomplete coverage with `--require-complete` |
-| `130` | Interrupted |
-
----
+| `0` | Scan completed and the policy gate passed. |
+| `1` | Policy gate failed, validation failed, or there was nothing approved to publish. |
+| `2` | Usage, configuration, or execution error; or incomplete coverage with `--require-complete`. |
+| `130` | Interrupted. |
 
 ## Dashboard
 
-`stackparity dashboard` (or `stackparity scan --dashboard`) checks that the extra is installed, starts the server on `127.0.0.1` (the next free port if 8501 is taken), waits until it answers, prints the real URL, opens the browser when possible, and stops with Ctrl+C. Decisions made there and in the CLI are the same records. Changes from the page need the session token the server gives only to its own page.
+Install the `dashboard` extra, then run:
 
-## Troubleshooting
+```bash
+stackparity dashboard
+```
 
-| Symptom | Fix |
-|---|---|
-| `stackparity: command not found` after pipx/uv | Run `pipx ensurepath` or `uv tool update-shell`, then open a new terminal. |
-| `The dashboard dependencies are not installed` | `pipx inject stackparity starlette uvicorn` or `pip install "stackparity[dashboard]"`. |
-| `Repository HEAD differs from the scanned commit` | Rescan the current revision, then review again. |
-| `has uncommitted changes` during apply or PR | Commit or stash your work in the affected files; StackParity will not mix it into a remediation branch. |
-| `Approval invalidated` | The patch or a file changed after approval; review the new diff and approve again. |
-| `A pull request could not be opened automatically` | Add a GitHub `origin`, run `gh auth login`, or publish the exported patch with the printed commands. |
-| Vulnerabilities `not assessed` | The scan was offline or the advisory service failed; rescan with network access. |
+The dashboard binds to `127.0.0.1` and uses the same scan and approval records as the CLI. Keep the application data directory private; it may contain findings, reports, and source excerpts. Do not expose the dashboard to an untrusted network.
 
 ## Documentation
 
-- [Architecture Overview](docs/public/architecture.md)
-- [CLI Reference](docs/public/cli-reference.md)
+- [CLI reference](docs/public/cli-reference.md)
 - [Configuration](docs/public/configuration.md)
-- [Supported Ecosystems](docs/public/support-matrix.md)
-- [API and Data Contracts](docs/public/api-contracts.md)
-- [Scanners and Plugins](docs/public/plugins.md)
-- [Non-CVE Detection](docs/public/non-cve-detection.md)
-- [Remediation & Pull Requests](docs/public/remediation-and-prs.md)
-- [Security & Responsible AI](docs/public/security-and-ai.md)
+- [Architecture](docs/public/architecture.md)
+- [Supported ecosystems](docs/public/support-matrix.md)
+- [Remediation and pull requests](docs/public/remediation-and-prs.md)
+- [Security model and responsible AI](docs/public/security-and-ai.md)
+- [Non-CVE detection](docs/public/non-cve-detection.md)
+- [Scanners and plugins](docs/public/plugins.md)
+- [API and data contracts](docs/public/api-contracts.md)
+
+For vulnerability reporting instructions, see [SECURITY.md](SECURITY.md).
