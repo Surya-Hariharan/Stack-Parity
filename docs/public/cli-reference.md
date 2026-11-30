@@ -4,14 +4,14 @@
 
 | Command | Description |
 |---|---|
-| `stackparity run [DIR]` | Guided workflow: scan, candidates, interactive review, isolated validation, then write to the working tree, open a PR, export a patch, or open the dashboard. Every change asks first. With `--non-interactive` it scans and lists only. |
+| `stackparity run [DIR]` | Scan a local project, review fixes, validate the approved changes in a temporary Git worktree, and confirm local application. At the end, choose whether to open the dashboard. With `--non-interactive` it scans and lists only. |
 | `stackparity scan [TARGET]` | Scan a local folder (default `.`) or a public GitHub HTTPS URL. Read-only. |
 | `stackparity findings [SCAN_ID]` | CVE and non-CVE findings, highest severity first (`--severity critical,high`, `--type cve\|non-cve`, `--limit`, `--json`). |
 | `stackparity inspect ID` | One finding (VULN-…, SAST-…, CVE/GHSA ID) or candidate (REM-…, FIX-…): evidence, dependency paths and the exact change. |
 | `stackparity trace PACKAGE[@VERSION]` | Every dependency path from a service root to a package, and its findings. |
 | `stackparity fix [SCAN_ID]` | Remediation review. See below. |
 | `stackparity pr [SCAN_ID]` | Validate the approved changes, show the commit and PR preview, then push and open a GitHub PR after confirmation. Never merges. Exports a patch when that is not possible. |
-| `stackparity dashboard [SCAN_ID]` | Local dashboard on `127.0.0.1` (`--port`, `--no-browser`, `--legacy`). Needs the `dashboard` extra. |
+| `stackparity dashboard [SCAN_ID]` | Local dashboard on `127.0.0.1` (`--port`, `--no-browser`, `--legacy`). The legacy Streamlit option requires the `legacy-dashboard` extra. |
 | `stackparity sbom [SCAN_ID]` | Print or save (`--out`) the stored CycloneDX SBOM. |
 | `stackparity graph [SCAN_ID]` | Graph topology, or the complete graph as JSON (`--out`). |
 | `stackparity report [SCAN_ID]` | Export `md`, `html`, `json`, `sarif` or `vex` (`--format`, `--out`). |

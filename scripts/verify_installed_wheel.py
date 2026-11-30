@@ -9,9 +9,9 @@ Steps (each recorded with its duration and outcome): create a venv in a temporar
 extras, check the entry point and ``--version``/``doctor``, build a representative Git repository, scan it offline, inspect
 findings and dependency paths, list remediation candidates, approve one and reject another, validate the approved change in
 an isolated worktree, apply it to the working tree and check that exactly the approved line changed, confirm that ``pr``
-without a remote exports a patch, then optionally install the dashboard extra, start the server, check readiness, the session
+without approvals or a remote publishes nothing, then optionally start the bundled dashboard, check readiness, the session
 token and loopback binding, and stop it. Finally uninstall and check the command is gone. Nothing here needs network access
-except installing the wheel's dependencies (and the dashboard extra).
+except installing the wheel's dependencies.
 """
 from __future__ import annotations
 
@@ -66,7 +66,7 @@ def dir_size(path: Path) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--wheel", required=True)
-    ap.add_argument("--dashboard", action="store_true", help="also install the dashboard extra and start the server")
+    ap.add_argument("--dashboard", action="store_true", help="also verify the dashboard from the base install")
     ap.add_argument("--json-out")
     ap.add_argument("--keep", action="store_true")
     a = ap.parse_args()
@@ -160,13 +160,12 @@ def main() -> int:
         step("pr without approvals or remote publishes nothing", pr_without_remote)
 
         if a.dashboard:
-            step("install dashboard extra", lambda: run([py, "-m", "pip", "install", "-q", "--disable-pip-version-check", f"{wheel}[dashboard]"], env=env).returncode)
-
             def dashboard():
                 with socket.socket() as s:
                     s.bind(("127.0.0.1", 0))
                     port = s.getsockname()[1]
-                proc = subprocess.Popen([sp, "dashboard", "--no-browser", "--port", str(port)], cwd=repo, env=env, stdout=subprocess.PIPE,
+                scan_id = facts["scan_id"]
+                proc = subprocess.Popen([sp, "dashboard", scan_id, "--no-browser", "--port", str(port)], cwd=repo, env=env, stdout=subprocess.PIPE,
                                         stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
                 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
                 t = time.perf_counter()
@@ -182,7 +181,7 @@ def main() -> int:
                             raise RuntimeError("dashboard did not become ready")
                         time.sleep(0.3)
                     facts["dashboard_ready_seconds"] = round(time.perf_counter() - t, 1)
-                    page = opener.open(f"http://127.0.0.1:{port}/", timeout=5)
+                    page = opener.open(f"http://127.0.0.1:{port}/?scan={scan_id}", timeout=5)
                     html = page.read().decode()
                     if 'name="stackparity-token"' not in html or page.headers.get("Referrer-Policy") != "no-referrer":
                         raise RuntimeError("token meta tag or security headers missing")
@@ -197,6 +196,10 @@ def main() -> int:
                     scans = json.loads(opener.open(f"http://127.0.0.1:{port}/api/scans", timeout=5).read())
                     if not any(s.get("scan_id") == facts["scan_id"] for s in (scans.get("scans") if isinstance(scans, dict) else scans)):
                         raise RuntimeError("the dashboard does not show the CLI's scan")
+                    scan = json.loads(opener.open(f"http://127.0.0.1:{port}/api/scans/{scan_id}", timeout=5).read())
+                    states = {c["id"]: c["status"]["state"] for c in scan["remediation_lifecycle"]}
+                    if states.get(safe_load["id"]) != "applied" or not scan["remediation_runs"]:
+                        raise RuntimeError("the dashboard does not show the CLI's remediation results")
                 finally:
                     proc.terminate()
                     try:

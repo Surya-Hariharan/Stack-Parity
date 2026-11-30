@@ -45,16 +45,24 @@ python -m venv .venv
 # source .venv/bin/activate
 
 python -m pip install --upgrade pip
-python -m pip install -e ".[dev,dashboard]"
+python -m pip install -e ".[dev]"
 npm --prefix frontend ci
 npm --prefix frontend run build
 ```
 
-The Python install provides the CLI and engine. The final two commands build the browser dashboard assets; omit the `dashboard` extra and frontend build if you do not need the dashboard. For development and test conventions, see [Contributing](CONTRIBUTING.md).
+The final two commands build the browser dashboard assets for a source checkout. Published packages bundle those assets and the dashboard server. For development and test conventions, see [Contributing](CONTRIBUTING.md).
 
 ## Quick start
 
-Run these commands from the repository you want to inspect:
+Run the guided workflow from any terminal:
+
+```bash
+stackparity run "/path/to/project"
+```
+
+StackParity scans the directory, presents fix candidates, and validates approved changes in a temporary Git worktree. Confirm the final diff to write the fixes to your checkout. After the summary, answer **Yes** to view the saved results at a localhost URL, or **No** to exit. Local application requires a Git repository with at least one commit. Omit the path to scan the current directory.
+
+Run individual steps from the repository you want to inspect:
 
 ```bash
 stackparity doctor
@@ -79,7 +87,7 @@ stackparity pr
 
 StackParity uses your Git configuration and GitHub CLI authentication for publishing. It displays the proposed PR and asks before pushing and opening it. It never merges.
 
-For a guided workflow, run `stackparity run`. For command-specific options, see the [CLI reference](docs/public/cli-reference.md).
+For command-specific options, see the [CLI reference](docs/public/cli-reference.md).
 
 ## Scanning modes and data
 
@@ -108,7 +116,7 @@ stackparity scan --non-interactive --policy default --require-complete \
 
 ## Dashboard
 
-Install the `dashboard` extra, then run:
+Open the dashboard for a saved scan:
 
 ```bash
 stackparity dashboard

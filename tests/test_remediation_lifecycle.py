@@ -39,7 +39,7 @@ def _git(cwd, *args):
 
 @pytest.fixture
 def project(tmp_path):
-    repo = tmp_path / "proj"
+    repo = tmp_path / "sample project"
     (repo / "k8s").mkdir(parents=True)
     (repo / "requirements.txt").write_bytes(b"requests==2.19.0\npyyaml==5.3\n")
     (repo / "app.py").write_bytes(APP.encode())
@@ -74,6 +74,57 @@ def _scan(repo):
 def _by_id(scan, db=None):
     choices = lifecycle.choices_of(db, scan["repo"]["scan_id"]) if db else {}
     return {c.id: c for c in lifecycle.candidates(scan, choices)}
+
+
+@pytest.mark.parametrize(("dirty", "view_dashboard"), [(False, False), (True, True)])
+def test_guided_run_applies_only_after_validation_and_offers_dashboard(project, monkeypatch, dirty, view_dashboard):
+    from cli import main, remediate
+
+    source = project / "app.py"
+    original = APP.split("def calc")[0].rstrip() + "\n"
+    source.write_bytes(original.encode())
+    _git(project, "rm", "k8s/pod.yaml")
+    _git(project, "add", "app.py")
+    _git(project, "commit", "-m", "Use one remediation candidate")
+    if dirty:
+        original += "\n# Local change\n"
+        source.write_bytes(original.encode())
+
+    monkeypatch.setattr(remediate, "is_interactive", lambda non_interactive=False: not non_interactive)
+    opened = []
+    monkeypatch.setattr(main, "_launch_dashboard", lambda *, scan_id: opened.append(scan_id) or 0)
+    answers = "y\na\n\n" + ("" if dirty else "y\n") + ("y\n" if view_dashboard else "n\n")
+    result = runner.invoke(cli, ["run", str(project), "--offline"], input=answers)
+    assert result.exit_code == int(dirty), result.output
+    assert result.stdout.count("View insights in the dashboard?") == 1
+    assert source.read_bytes().decode() == (original if dirty else original.replace("yaml.load(", "yaml.safe_load("))
+    assert f"Applied {0 if dirty else 1} fix(es)" in result.stdout
+    if view_dashboard:
+        assert len(opened) == 1
+        assert f"Scan {opened[0]} saved" in result.stdout
+    else:
+        assert not opened
+
+
+@pytest.mark.parametrize("non_interactive", [False, True])
+def test_guided_run_scans_a_folder_without_git(tmp_path, monkeypatch, non_interactive):
+    from cli import remediate
+
+    source = tmp_path / "app.py"
+    source.write_bytes(APP.encode())
+    monkeypatch.setattr(remediate, "is_interactive", lambda flag=False: not flag)
+    args = ["run", str(tmp_path), "--offline"]
+    if non_interactive:
+        args.append("--non-interactive")
+    result = runner.invoke(cli, args, input="n\n")
+    assert result.exit_code == 0, result.output
+    assert source.read_bytes() == APP.encode()
+    if non_interactive:
+        assert "Non-interactive run: nothing was reviewed or changed" in result.stdout
+        assert "View insights in the dashboard?" not in result.stdout
+    else:
+        assert "Local application requires scanning a Git repository root" in result.stdout
+        assert result.stdout.count("View insights in the dashboard?") == 1
 
 
 def test_code_fix_rules_change_only_the_reported_line():

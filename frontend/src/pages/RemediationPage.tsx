@@ -32,6 +32,7 @@ export function RemediationPage({
   const offlineScan = scan.execution_policy?.mode === "offline";
 
   const items: RemediationCandidate[] = scan.remediation_lifecycle ?? [];
+  const savedRuns = Object.entries(scan.remediation_runs ?? {});
   const { isLight, glassCard, glassInput, textPrimary, textSecondary, textMuted } = tokens;
 
   const filtered = useMemo(() => {
@@ -114,12 +115,27 @@ export function RemediationPage({
 
   return (
     <div className="h-full flex flex-col gap-3">
-      <div className="shrink-0 grid grid-cols-2 md:grid-cols-4 gap-3">
+      <div className="shrink-0 grid grid-cols-2 md:grid-cols-5 gap-3">
         <KpiCard label="Candidates" value={items.length} accent={textPrimary} tokens={tokens} />
         <KpiCard label="With exact change" value={count((c) => !c.manual)} accent={isLight ? "text-sky-600" : "text-sky-400"} tokens={tokens} />
         <KpiCard label="Approved" value={approvedCount} accent={isLight ? "text-emerald-600" : "text-emerald-400"} tokens={tokens} />
+        <KpiCard label="Applied to checkout" value={count((c) => c.status.state === "applied")} accent={textPrimary} tokens={tokens} />
         <KpiCard label="Pull requests" value={count((c) => c.status.state === "pr_created")} accent={textPrimary} tokens={tokens} />
       </div>
+
+      {savedRuns.length > 0 && (
+        <details className={`shrink-0 p-3 text-xs ${glassCard} ${textSecondary}`}>
+          <summary className="cursor-pointer">Saved validation results ({savedRuns.length})</summary>
+          <ul className="mt-2 space-y-1">
+            {savedRuns.map(([ids, result]) => (
+              <li key={ids}>
+                {ids.split(",").join(", ")} · {humanize(result.status)} · tests {humanize(result.tests)}
+                {result.error ? ` · ${result.error}` : ""}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
 
       <div className={`shrink-0 p-3 flex flex-wrap items-center gap-3 text-xs ${glassCard}`}>
         <span className={textSecondary}>
@@ -196,7 +212,7 @@ export function RemediationPage({
                     <span className={`text-[10px] font-medium shrink-0 ${stateColor(c.status.state)}`}>{humanize(c.status.state)}</span>
                   </div>
                   <div className={`text-[11px] font-mono ${textMuted}`}>
-                    {c.id} · {c.severity} · {c.manual ? "manual recommendation" : c.kind}
+                    {c.id} · {c.severity} · {c.manual && c.status.state !== "applied" ? "manual recommendation" : c.kind}
                   </div>
                 </button>
               ))
@@ -226,7 +242,7 @@ export function RemediationPage({
                     <button type="button" className={btn} disabled={busy !== null} onClick={() => decide(active, "skipped")}>Skip</button>
                   </div>
                 )}
-                {active.manual && (
+                {active.manual && active.status.state !== "applied" && (
                   <button type="button" className={btn} disabled={busy !== null} onClick={() => decide(active, "skipped")}>Acknowledge</button>
                 )}
               </div>
@@ -237,7 +253,7 @@ export function RemediationPage({
               {active.compatibility && <p className={textSecondary}><b>Behavioural change / compatibility risk:</b> {active.compatibility}</p>}
               {!active.manual && active.applicability && <p className={textSecondary}><b>Applies because:</b> {active.applicability}</p>}
               {!active.manual && active.validation_requirements && <p className={textSecondary}><b>Check after applying:</b> {active.validation_requirements}</p>}
-              {active.manual && <p className={textSecondary}><b>Manual recommendation:</b> {active.recommendation}</p>}
+              {active.manual && active.status.state !== "applied" && <p className={textSecondary}><b>Manual recommendation:</b> {active.recommendation}</p>}
               {active.lock_note && <p className={textSecondary}><b>Lockfile:</b> {active.lock_note}</p>}
               <p className={textSecondary}>
                 <b>Affected:</b> {active.targets.map((t) => (t.line ? `${t.path}:${t.line}` : t.path)).join(", ") || "-"} · <b>Findings:</b> {active.finding_ids.join(", ")}

@@ -20,7 +20,6 @@ from pathlib import Path
 from typing import Optional
 
 import typer
-from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
@@ -29,6 +28,7 @@ _SRC = Path(__file__).resolve().parent.parent
 if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
+from cli.term import SafeConsole  # noqa: E402
 from config.settings import ROOT, get_settings  # noqa: E402
 from storage.database import Database  # noqa: E402
 
@@ -147,7 +147,7 @@ def _stop(proc: subprocess.Popen) -> None:
             proc.wait(timeout=5)
 
 
-def _launch_dashboard(scan_id: Optional[str] = None, port: Optional[int] = None, open_browser: bool = True, legacy: bool = False) -> None:
+def _launch_dashboard(scan_id: Optional[str] = None, port: Optional[int] = None, open_browser: bool = True, legacy: bool = False) -> int:
     """Start the dashboard on 127.0.0.1, wait until it answers, print the real URL, and stop it cleanly on Ctrl+C."""
     import secrets
     from urllib.parse import urlencode
@@ -206,10 +206,10 @@ def _launch_dashboard(scan_id: Optional[str] = None, port: Optional[int] = None,
         err_console.print("Stopping the dashboard ...")
         _stop(proc)
         err_console.print(f"Dashboard stopped; port {port} released." if _port_free(port) else "Dashboard stopped.")
-        raise typer.Exit(code=0)
+        return 0
     finally:
         _stop(proc)  # whatever ends this function, the server process does not outlive it
-    raise typer.Exit(code=code)
+    return code
 
 
 def _importable(module: str) -> bool:
@@ -834,72 +834,59 @@ def run_workflow(
     lockfiles: bool = typer.Option(False, "--lockfiles", help="Regenerate npm lockfiles without running scripts."),
     non_interactive: bool = typer.Option(False, "--non-interactive", help="Scan and report only; never prompt or change anything."),
 ) -> None:
-    """Guided end-to-end workflow: scan, findings, interactive review, isolated validation, then patch, PR or dashboard.
-
-    Uses the same services as the individual commands. Every change and every publication asks for confirmation.
-    """
+    """Scan a local project, review and apply validated fixes, and optionally open the dashboard."""
     from cli import remediate as ui
     from remediation import lifecycle
 
-    if not Path(target).expanduser().is_dir():
+    path = Path(target).expanduser().resolve()
+    if not path.is_dir():
         err_console.print(f"'{target}' is not a directory.", markup=False)
         raise typer.Exit(code=2)
     interactive = ui.is_interactive(non_interactive)
-    console.rule("[bold]1/5 Scan[/bold]")
-    res = _run_scan(str(Path(target).expanduser().resolve()), deep=deep, offline=offline, show_progress=True, live=interactive and err_console.is_terminal)
+    console.rule("[bold]Scan[/bold]")
+    res = _run_scan(str(path), deep=deep, offline=offline, show_progress=True, live=interactive and err_console.is_terminal)
     _print_environment(res)
     _print_scan_summary(res)
     _print_stages(res)
     db = Database(get_settings().db_path)
     lifecycle.ensure_schema(db)
-    res = db.load_scan(res["repo"]["scan_id"]) or res
+    scan_id = res["repo"]["scan_id"]
+    res = db.load_scan(scan_id) or res
 
-    console.rule("[bold]2/5 Remediation candidates[/bold]")
+    console.rule("[bold]Remediation[/bold]")
     rows = _candidate_rows(db, res)
-    if not rows:
-        console.print("[green]No remediation candidates.[/green]")
-    else:
+    manual = sum(c.manual for c, _ in rows)
+    applied = 0
+    outcome = "No applicable fixes"
+    exit_code = 0
+    if rows:
         console.print(ui.candidates_table(rows))
     if not interactive:
-        console.print("Non-interactive run: nothing was reviewed or changed. Record approvals with 'stackparity fix --approve ID'.")
-        raise typer.Exit(code=0)
-    if not rows:
-        if ui.confirm(console, "Open the dashboard", interactive, False):
-            _launch_dashboard(scan_id=res["repo"]["scan_id"])
-        raise typer.Exit(code=0)
+        outcome = "Non-interactive run: nothing was reviewed or changed"
+    elif len(rows) > manual:
+        if res["repo"].get("commit_sha") in (None, "", "unversioned") or res["repo"]["url"] != _repo_url_for(path):
+            outcome = "Local application requires scanning a Git repository root with at least one commit"
+        elif ui.ask_yes(console, "Review fixes for local application"):
+            ui.review(console, db, res)
+            outcome = "No approved fixes"
+            if lifecycle.approved(db, res):
+                run, files = ui.execute(console, db, res, run_tests=run_tests, lockfiles=lockfiles)
+                if run is None or run.error or run.validation_status == "failed":
+                    outcome = "Validation failed"
+                    exit_code = 1
+                else:
+                    outcome = run.validation_status.replace("_", " ").capitalize()
+                    if ui.apply_to_working_tree(console, db, res, run, *files, interactive=True, yes=False):
+                        applied = len(run.item_ids)
+        else:
+            outcome = "Review skipped"
 
-    console.rule("[bold]3/5 Review[/bold]")
-    if ui.confirm(console, "Review the candidates now", interactive, False):
-        ui.review(console, db, res)
-    if not lifecycle.approved(db, res):
-        console.print("No approved changes; nothing will be applied.")
-    else:
-        console.rule("[bold]4/5 Isolated validation[/bold]")
-        policy = ui.network_policy(console, res, ["compatibility", "package_manager"], "Validation", online=False, interactive=interactive)
-        run, files = ui.execute(console, db, res, run_tests=run_tests, lockfiles=lockfiles, policy=policy)
-        if run is not None and not run.error and run.validation_status != "failed":
-            console.rule("[bold]5/5 Deliver[/bold]")
-            try:
-                action = typer.prompt("Deliver the validated changes: [w] write to working tree, [p] open a pull request, [e] export patch, [n] nothing",
-                                      default="n").strip().lower()[:1]
-            except (EOFError, typer.Abort):
-                action = "n"
-            if action == "w":
-                ui.apply_to_working_tree(console, db, res, run, *files, interactive=interactive, yes=False)
-            elif action == "p":
-                _guided_pr(res, run_tests, lockfiles)
-            elif action == "e":
-                ui.export_patch(console, db, res, ui.default_patch_path(res), run)
-    if ui.confirm(console, "Open the localhost dashboard", interactive, False):
-        _launch_dashboard(scan_id=res["repo"]["scan_id"])
-
-
-def _guided_pr(res: dict, run_tests: bool, lockfiles: bool) -> None:
-    try:
-        pr(scan_id=res["repo"]["scan_id"], base=None, run_tests=run_tests, lockfiles=lockfiles, online=False, allow_stale_lockfile=False,
-           allow_build_code=False, yes=False, non_interactive=False)
-    except typer.Exit:
-        pass
+    console.print(f"Scan {scan_id} saved.\n{outcome}.\nApplied {applied} fix(es). {manual} manual recommendation(s).", markup=False)
+    if interactive and ui.ask_yes(console, "View insights in the dashboard?"):
+        dashboard_code = _launch_dashboard(scan_id=scan_id)
+        exit_code = exit_code or dashboard_code
+    if exit_code:
+        raise typer.Exit(code=exit_code)
 
 
 @app.command()
@@ -970,7 +957,7 @@ def dashboard(
     legacy: bool = typer.Option(False, "--legacy", help="Launch the legacy Streamlit dashboard instead of React."),
 ) -> None:
     """Launch the localhost dashboard bound strictly to 127.0.0.1."""
-    _launch_dashboard(scan_id=scan_id, port=port, open_browser=not no_browser, legacy=legacy)
+    raise typer.Exit(code=_launch_dashboard(scan_id=scan_id, port=port, open_browser=not no_browser, legacy=legacy))
 
 
 @app.command()
