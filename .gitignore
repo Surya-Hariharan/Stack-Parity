@@ -1,16 +1,13 @@
-# ==============================================================================
-# StackParity .gitignore
-#
-# This repository is PRIVATE and holds the complete production source and test suite, so a fresh
-# checkout can build and verify the wheel and sdist on its own. Only secrets, local configuration,
-# caches, runtime data and build output are excluded. Do not make the repository public until the
-# owner has decided the licensing and distribution strategy (see docs/public/release-process.md).
-# ==============================================================================
+# StackParity local configuration, credentials, runtime data, and generated files
 
 # Secrets and local configuration
 .env
 .env.*
-!.env.example
+.envrc
+.envrc.*
+*.env
+*.env.*
+!/.env.example
 *.pem
 *.key
 *.p12
