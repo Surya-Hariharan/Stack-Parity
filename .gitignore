@@ -4,7 +4,7 @@
 # ==============================================================================
 
 # Main codebase, core logic, tests & packaging
-# Expose only public package metadata, schemas, and entry-point stubs
+# Expose only public package metadata, schemas, exporters, ecosystem registry, and entry-point stubs
 src/*
 !src/stackparity/
 src/stackparity/*
@@ -15,17 +15,33 @@ src/core/*
 !src/core/__init__.py
 !src/core/models.py
 !src/core/finding_schema.py
+!src/ecosystems/
+!src/ecosystems/__init__.py
+!src/ecosystems/registry.py
+!src/config/
+src/config/*
+!src/config/__init__.py
+!src/config/constants.py
+!src/sbom/
+src/sbom/*
+!src/sbom/__init__.py
+!src/sbom/exporters.py
 
 tests/
 app.py
+!policies/
 policies/*
 !policies/default.yaml
+!policies/strict.yaml
 dist/
 build/
 *.egg-info/
 
-# Workflows & CI/CD automation
-.github/
+# Workflows & CI/CD automation (expose public CI matrix only)
+.github/*
+!.github/workflows/
+.github/workflows/*
+!.github/workflows/ci.yml
 .streamlit/
 
 # Docs: hide everything in docs/ (including docs/internal/) except the public view folder (docs/public/)

@@ -1,0 +1,45 @@
+name: StackParity Cross-Platform CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test-matrix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ["3.11", "3.12"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+      - name: Set up Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
+      - name: Create venv and install stackparity[dev,dashboard]
+        run: |
+          uv venv --python ${{ matrix.python-version }} .venv
+          uv pip install --python .venv -e ".[dev,dashboard]"
+      - name: Run full test suite
+        run: uv run --python .venv pytest -q
+      - name: Verify CLI entry point & doctor
+        run: |
+          uv run --python .venv stackparity doctor
+          uv run --python .venv stackparity setup
+
+  clean-wheel-install:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+      - name: Build wheel & sdist with Hatchling
+        run: uv build
+      - name: Isolated install, self-scan, and uninstall test
+        run: |
+          uv venv .clean-venv
+          uv pip install --python .clean-venv dist/stackparity-*.whl
+          .clean-venv/bin/stackparity doctor
+          .clean-venv/bin/stackparity scan . --offline --no-ai --json
+          uv pip uninstall --python .clean-venv stackparity
