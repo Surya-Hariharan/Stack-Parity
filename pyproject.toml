@@ -74,39 +74,26 @@ Homepage = "https://github.com/Surya-Hariharan/Stack-Parity"
 Repository = "https://github.com/Surya-Hariharan/Stack-Parity"
 
 [tool.hatch.build.targets.wheel]
+# The engine's internal packages (config, core, graph, ...) are installed under stackparity/_engine so they never collide with
+# modules of the environment StackParity is installed into; stackparity/__init__.py puts that directory on sys.path.
 ignore-vcs = true
-exclude = ["**/__pycache__/**", "**/*.pyc", "**/.workspaces/**", "**/.env*"]
-packages = [
-    "src/stackparity",
-    "src/agents",
-    "src/cli",
-    "src/config",
-    "src/containers",
-    "src/core",
-    "src/ecosystems",
-    "src/evidence",
-    "src/explainability",
-    "src/graph",
-    "src/intel",
-    "src/llm",
-    "src/monitor",
-    "src/non_cve",
-    "src/orchestration",
-    "src/pipeline_analysis",
-    "src/policy",
-    "src/reachability",
-    "src/remediation",
-    "src/reporting",
-    "src/risk_analysis",
-    "src/sandbox",
-    "src/sbom",
-    "src/storage",
-    "src/suspicious_changes",
-    "src/tools",
-    "src/ui",
-    "src/vulnerability",
-]
+only-include = ["src"]
+exclude = ["**/__pycache__/**", "**/*.pyc", "**/.workspaces/**", "**/.env*", "src/data/**", "src/tests/**", "src/stackparity/**"]
+
+[tool.hatch.build.targets.wheel.sources]
+"src" = "stackparity/_engine"
 
 [tool.hatch.build.targets.wheel.force-include]
-"policies/default.yaml" = "policy/resources/default.yaml"
-"policies/strict.yaml" = "policy/resources/strict.yaml"
+"src/stackparity/__init__.py" = "stackparity/__init__.py"
+"src/stackparity/cli.py" = "stackparity/cli.py"
+"src/stackparity/web_server.py" = "stackparity/web_server.py"
+"src/stackparity/dashboard_app.py" = "stackparity/dashboard_app.py"
+"src/stackparity/web_dist" = "stackparity/web_dist"
+"policies/default.yaml" = "stackparity/_engine/policy/resources/default.yaml"
+"policies/strict.yaml" = "stackparity/_engine/policy/resources/strict.yaml"
+
+[tool.hatch.build.targets.sdist]
+# Everything needed to build the wheel (including the compiled dashboard), nothing else.
+ignore-vcs = true
+include = ["/src/**/*.py", "/src/stackparity/web_dist/**", "/policies/*.yaml", "/README.md", "/LICENSE", "/SECURITY.md", "/pyproject.toml"]
+exclude = ["**/__pycache__/**", "**/.env*", "src/data/**", "**/.workspaces/**"]
