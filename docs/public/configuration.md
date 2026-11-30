@@ -23,3 +23,16 @@ Precedence, highest first: `STACKPARITY_<NAME>` environment variable, `.env` in 
 | `syft_bin`, `trivy_bin` | discovered | Executable overrides (`SYFT_BIN`, `TRIVY_BIN` also work) |
 
 `STACKPARITY_DISABLE_PLUGINS=1` disables plugin loading.
+
+## Environment-only switches
+
+| Variable | Effect |
+|---|---|
+| `STACKPARITY_HOME` | Application home (database, artifacts, exported patches, temporary worktrees) |
+| `CI`, `STACKPARITY_NON_INTERACTIVE` | Same as `--non-interactive`: no prompts; anything needing consent is declined unless `--yes` |
+| `STACKPARITY_GH_BIN` | Absolute path of the GitHub CLI to use instead of `gh` on `PATH` |
+| `STACKPARITY_DASHBOARD_TOKEN` | Set by `stackparity dashboard` for the server it starts; do not set it yourself |
+
+## Git and GitHub authentication
+
+`stackparity pr` pushes with your own Git configuration (credential helper or SSH agent) and opens the pull request with the GitHub CLI. Run `gh auth login` once; `stackparity auth login --status` shows the state. Scanning never uses these credentials.

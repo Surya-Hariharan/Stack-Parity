@@ -1,18 +1,20 @@
 # API and Data Contracts
 
-The dashboard is a client of the same engine and database as the CLI. It binds to `127.0.0.1`, accepts only `localhost`/`127.0.0.1` host headers, and rejects cross-origin writes. Any local process that can reach the port can read results and start scans.
+The dashboard is a client of the same engine, database and remediation lifecycle as the CLI. It binds to `127.0.0.1`, accepts only `localhost`/`127.0.0.1` host headers, and rejects cross-origin writes. Every `POST`/`DELETE` also needs the `X-StackParity-Token` header: a random token generated for each `stackparity dashboard` launch and delivered to the page in a `<meta name="stackparity-token">` tag. Other web pages cannot read it. Any local process that can reach the port can still read results.
 
 | Endpoint | Behaviour |
 |---|---|
 | `GET /api/health` | `{status, version}` |
 | `GET /api/diagnostics` | Tools, extras, plugins, ecosystem matrix, configuration problems. No secrets. |
 | `GET /api/scans?limit=N&offset=N` | Paginated history |
-| `GET /api/scans/{id}` (`latest` allowed) | Stored result plus `view`, `approvals` and `remediation_runs`. `422` if a stored record cannot be read. |
+| `GET /api/scans/{id}` (`latest` allowed) | Stored result plus `view`, `remediation_lifecycle` (candidates with diff, evidence, alternatives and evaluated state), `approvals` (legacy) and `remediation_runs`. `422` if a stored record cannot be read. |
 | `GET /api/scans/{id}/export/{kind}` | `sbom`, `sarif`, `vex`, `vulnerabilities`, `consolidated`, `markdown`, `html` |
 | `POST /api/job` | `{target, offline?, deep?}`: scan a local directory |
 | `GET /api/job` | Status, agent, message and progress (0 to 1) |
 | `DELETE /api/job` | Cancel at the next stage boundary (send `{}`) |
-| `POST /api/scans/{id}/remediation/{item}` | `{decision: approved\|rejected\|needs_review, reason?}` |
+| `POST /api/scans/{id}/remediation/{item}` | `{decision: approved\|rejected\|skipped\|pending_review, reason?, choice?}`. `409` for manual recommendations, stale patches and candidates that already have a PR. |
+| `POST /api/scans/{id}/remediation-actions/validate` | `{run_tests?}`: validate the approved changes in a temporary worktree; returns status, tests, rescan, diff. |
+| `POST /api/scans/{id}/remediation-actions/publish` | `{confirm: "publish", run_tests?}`: validate, push and open a GitHub PR. `409` without a GitHub remote and an authenticated `gh`. |
 | `GET /api/scans/{id}/remediation/{item}/preview` | Pull request draft |
 | `/ws/sync` | Same-origin notifications when history changes |
 
