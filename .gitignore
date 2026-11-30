@@ -15,6 +15,9 @@ src/core/*
 !src/core/__init__.py
 !src/core/models.py
 !src/core/finding_schema.py
+!src/core/safe_env.py
+!src/core/url_validator.py
+!src/core/http.py
 !src/ecosystems/
 !src/ecosystems/__init__.py
 !src/ecosystems/registry.py
@@ -26,6 +29,20 @@ src/config/*
 src/sbom/*
 !src/sbom/__init__.py
 !src/sbom/exporters.py
+!src/reporting/
+src/reporting/*
+!src/reporting/__init__.py
+!src/reporting/sarif.py
+!src/reporting/vex.py
+!src/reporting/json_exporter.py
+!src/vulnerability/
+src/vulnerability/*
+!src/vulnerability/__init__.py
+!src/vulnerability/vulnerability_models.py
+!src/ui/
+src/ui/*
+!src/ui/__init__.py
+!src/ui/theme.py
 
 tests/
 app.py
