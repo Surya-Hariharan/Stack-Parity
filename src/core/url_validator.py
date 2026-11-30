@@ -97,7 +97,12 @@ def looks_like_local_path(text: str) -> bool:
         return True
     if "://" in t or t.lower().startswith(("git@", "github.com/", "www.github.com/")):
         return False
-    return bool(_WIN_DRIVE.match(t)) or t.startswith(("\\\\", "/", "~", "./", ".\\", "../", "..\\"))
+    if bool(_WIN_DRIVE.match(t)) or t.startswith(("/", "~", "./", "../", chr(92), "." + chr(92), ".." + chr(92))):
+        return True
+    try:
+        return Path(t).is_dir()
+    except (ValueError, OSError):
+        return False
 
 
 def resolve_local_path(text: str) -> Path:

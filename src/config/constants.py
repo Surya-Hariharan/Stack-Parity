@@ -2,7 +2,7 @@
 
 IGNORED_DIRS = {
     ".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", "target",
-    ".tox", ".mypy_cache", ".pytest_cache", "bower_components", ".idea", ".vscode", ".guardian",
+    ".tox", ".mypy_cache", ".pytest_cache", "bower_components", ".idea", ".vscode", ".guardian", ".stackparity", ".workspaces",
 }
 
 EXTENSION_LANGUAGES = {
@@ -10,6 +10,7 @@ EXTENSION_LANGUAGES = {
     ".ts": "TypeScript", ".tsx": "TypeScript", ".java": "Java", ".kt": "Kotlin", ".go": "Go",
     ".rs": "Rust", ".cs": "C#", ".php": "PHP", ".rb": "Ruby", ".c": "C", ".h": "C",
     ".cpp": "C++", ".cc": "C++", ".hpp": "C++", ".swift": "Swift", ".scala": "Scala",
+    ".dart": "Dart", ".ex": "Elixir", ".exs": "Elixir", ".hs": "Haskell", ".m": "Objective-C",
     ".sh": "Shell", ".ps1": "PowerShell", ".html": "HTML", ".css": "CSS", ".vue": "Vue",
 }
 MARKUP_LANGUAGES = {"HTML", "CSS"}

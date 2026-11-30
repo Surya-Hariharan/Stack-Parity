@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field
@@ -10,6 +11,20 @@ from pydantic import BaseModel, Field
 from core.models import Component
 
 OriginKind = Literal["declared", "resolved", "installed", "inferred", "scanner_discovered"]
+
+
+def stored_sbom_path(result: dict, artifacts_dir: Path) -> Path:
+    """Resolve a persisted scan's generated CycloneDX file inside the configured SBOM store."""
+    raw = result.get("sbom_path")
+    if not isinstance(raw, str) or not raw:
+        raise FileNotFoundError("Scan has no stored SBOM")
+    path = Path(raw).resolve()
+    scan_id = (result.get("repo") or {}).get("scan_id")
+    if not isinstance(scan_id, str) or not path.name.startswith(scan_id + "-"):
+        raise FileNotFoundError("SBOM artifact does not belong to this scan")
+    if path.parent != (artifacts_dir / "sbom").resolve() or not path.name.endswith(".json") or not path.is_file():
+        raise FileNotFoundError("Stored SBOM unavailable in the configured artifact directory")
+    return path
 
 
 class NormalizedComponent(BaseModel):
@@ -82,6 +97,7 @@ def to_spdx_json(inv: NormalizedInventory) -> dict[str, Any]:
     doc_ns = f"https://stackparity.dev/spdx/{inv.repo_name}/{uuid.uuid4()}"
     packages = []
     rels = []
+    package_ids = {}
     for idx, c in enumerate(inv.components, start=1):
         spdx_id = f"SPDXRef-Package-{idx}"
         pkg: dict[str, Any] = {
@@ -103,12 +119,17 @@ def to_spdx_json(inv: NormalizedInventory) -> dict[str, Any]:
                     "referenceLocator": c.purl,
                 }
             ]
+        package_ids[c.bom_ref] = spdx_id
         packages.append(pkg)
         rels.append({
             "spdxElementId": "SPDXRef-DOCUMENT",
             "relationshipType": "DESCRIBES",
             "relatedSpdxElement": spdx_id,
         })
+    for parent, child in dict.fromkeys(inv.edges):
+        if parent in package_ids and child in package_ids:
+            rels.append({"spdxElementId": package_ids[parent], "relationshipType": "DEPENDS_ON",
+                         "relatedSpdxElement": package_ids[child]})
     return {
         "spdxVersion": "SPDX-2.3",
         "dataLicense": "CC0-1.0",

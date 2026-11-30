@@ -6,7 +6,9 @@ from typing import Any, Optional
 
 import requests
 
-UA = "sc-guardian-scanner/1.0"
+from stackparity import __version__
+
+UA = f"stackparity/{__version__}"
 
 
 class SourceUnavailable(RuntimeError):
@@ -18,12 +20,15 @@ class NotFound(RuntimeError):
 
 
 class HttpClient:
-    def __init__(self, timeout: int = 25, retries: int = 3, backoff: float = 1.0, session: requests.Session | None = None):
+    def __init__(self, timeout: int = 25, retries: int = 3, backoff: float = 1.0, session: requests.Session | None = None, *, offline: bool = False):
+        self.offline = offline
         self.timeout, self.retries, self.backoff = timeout, retries, backoff
         self.session = session or requests.Session()
         self.session.headers.update({"User-Agent": UA})
 
     def request(self, method: str, url: str, headers: dict | None = None, **kw) -> requests.Response:
+        if self.offline:
+            raise SourceUnavailable("Network access disabled for offline scan")
         last: Optional[Exception] = None
         for attempt in range(self.retries + 1):
             try:

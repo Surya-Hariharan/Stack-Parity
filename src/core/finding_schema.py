@@ -1,4 +1,4 @@
-"""Standardized finding schema shared across all SC Guardian detection engines.
+"""Standardized finding schema shared across all StackParity detection engines.
 
 Every detection engine (OSV/CVE, Suspicious Changes, Supply-Chain Anomaly,
 SAST/Taint, IaC/Pipeline, Typosquatting, Package Risk, Lockfile History) can
@@ -40,7 +40,7 @@ class StandardFinding(BaseModel):
     title: str
     description: str = ""
     classification: Classification = "HEURISTIC_FLAG"
-    severity: Severity = "MEDIUM"
+    severity: Severity = "UNKNOWN"
     confidence: Confidence = "MEDIUM"
     confidence_score: float = 0.5
     non_cve: bool = True
@@ -55,10 +55,9 @@ class StandardFinding(BaseModel):
 _SEV_SET = {"CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO", "UNKNOWN"}
 
 
-def _norm_sev(val: Any, default: str = "MEDIUM") -> Severity:
+def _norm_sev(val: Any, default: str = "UNKNOWN") -> Severity:
     s = str(val or default).upper().strip()
-    if s == "MODERATE":
-        s = "MEDIUM"
+    s = {"MODERATE": "MEDIUM", "INFORMATIONAL": "INFO"}.get(s, s)
     return s if s in _SEV_SET else "UNKNOWN"  # type: ignore[return-value]
 
 
@@ -73,7 +72,7 @@ def _norm_conf(val: Any, default: str = "MEDIUM") -> tuple[Confidence, float]:
 
 def from_cve_finding(f: dict[str, Any]) -> StandardFinding:
     """Normalize a vulnerability finding from OSV/Trivy correlation."""
-    status = f.get("affected_status", "confirmed_affected")
+    status = f.get("affected_status") or "unknown"
     classification: Classification = (
         "CONFIRMED_VULNERABILITY" if status == "confirmed_affected" else "HEURISTIC_FLAG"
     )
@@ -82,7 +81,7 @@ def from_cve_finding(f: dict[str, Any]) -> StandardFinding:
     ev = [
         FindingEvidence(
             kind="advisory",
-            source=",".join(f.get("sources") or ["OSV"]),
+            source=",".join(f.get("sources") or []),
             detail={
                 "primary_id": f.get("primary_id"),
                 "affected_status": status,
@@ -106,7 +105,7 @@ def from_cve_finding(f: dict[str, Any]) -> StandardFinding:
         cve_ids=list(f.get("cve_ids") or []),
         advisory_urls=list(f.get("advisory_urls") or []),
         provenance={
-            "sources": f.get("sources") or ["OSV"],
+            "sources": f.get("sources") or [],
             "cross_verified": bool(f.get("cross_verified")),
             "ecosystem": f.get("ecosystem"),
         },
@@ -283,4 +282,24 @@ def normalize_all_findings(result: dict[str, Any]) -> list[dict[str, Any]]:
         _add(from_generic_non_cve(sc, "supply_chain_anomaly", "supply_chain"))
     for iac in (result.get("iac_findings") or []):
         _add(from_generic_non_cve(iac, "iac_scanner", "iac"))
+    for plug in (result.get("plugin_findings") or []):
+        _add(from_generic_non_cve(plug, str(plug.get("source_engine") or "plugin"), str(plug.get("category") or "plugin")))
+    risks = {a.get("finding_id"): a for a in result.get("risk_assessments") or []}
+    for t in (result.get("typosquatting") or []):
+        _add(from_generic_non_cve({
+            "finding_id": t.get("finding_id"), "title": f"{t.get('package_name')} resembles {t.get('similar_to')}",
+            "description": t.get("why_flagged") or "Name similarity is a signal, not proof of malice.",
+            "severity": (risks.get(t.get("finding_id")) or {}).get("label") or "UNKNOWN", "confidence": t.get("evidence_strength"),
+            "classification": "HEURISTIC_FLAG", "package_name": t.get("package_name"),
+            "remediation_text": "Confirm the package name is the intended one.",
+        }, "typosquatting", "typosquatting"))
+    for c in (result.get("lockfile_changes") or []):
+        if c.get("classification") in ("normal_update", "insufficient_baseline"):
+            continue
+        _add(from_generic_non_cve({
+            "finding_id": c.get("finding_id"), "title": f"{str(c.get('change_type')).replace('_', ' ')}: {c.get('package_name')}",
+            "description": " ".join(c.get("reasons") or []), "severity": (risks.get(c.get("finding_id")) or {}).get("label") or "UNKNOWN",
+            "confidence": c.get("evidence_strength"), "classification": "OBSERVED_CHANGE", "file_path": c.get("file"),
+            "package_name": c.get("package_name"), "remediation_text": "Verify the lockfile change was intentional.",
+        }, "lockfile_history", "lockfile_history"))
     return out
