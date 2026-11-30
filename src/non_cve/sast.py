@@ -1,0 +1,235 @@
+"""Layer 2 Non-CVE Scanner: SAST, taint analysis and framework rules.
+
+Uses ``semgrep`` when installed (online scans), and always runs
+built-in Python AST taint analysis + multi-language framework security rules.
+"""
+from __future__ import annotations
+
+import ast
+import json
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+from core.repository_inspector import safe_read_text, walk_repo
+from core.safe_env import scrubbed_env
+from non_cve.base import ScanContext, register_scanner
+
+_TAINT_SOURCES_PY = {"request", "req", "args", "form", "json", "params", "query", "headers", "cookies", "environ", "argv", "input"}
+_SINKS_PY = {
+    "eval": ("SAST-PY-001", "Arbitrary code execution via eval()", "CRITICAL"),
+    "exec": ("SAST-PY-002", "Arbitrary code execution via exec()", "CRITICAL"),
+    "system": ("SAST-PY-003", "OS command execution via os.system()", "HIGH"),
+    "popen": ("SAST-PY-004", "OS command execution via os.popen()", "HIGH"),
+    "loads": ("SAST-PY-005", "Unsafe deserialization via pickle/marshal loads()", "HIGH"),
+}
+
+_FRAMEWORK_REGEX_RULES: list[tuple[tuple[str, ...], re.Pattern[str], str, str, str, str]] = [
+    ((".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"),
+     re.compile(r"child_process\.(?:exec|execSync)\s*\(\s*[^'\"\n]*(\$\{|\+)"),
+     "SAST-JS-001", "Command injection in child_process.exec with interpolated input", "CRITICAL",
+     "Use execFile/spawn with an argument array instead of shell string interpolation."),
+    ((".js", ".jsx", ".ts", ".tsx"),
+     re.compile(r"dangerouslySetInnerHTML\s*=\s*\{\s*\{\s*__html\s*:"),
+     "SAST-REACT-001", "Potential XSS via dangerouslySetInnerHTML", "HIGH",
+     "Sanitize HTML with DOMPurify or render structured JSX instead."),
+    ((".js", ".ts"),
+     re.compile(r"cors\s*\(\s*\{[^}]*origin\s*:\s*['\"]\*['\"][^}]*credentials\s*:\s*true", re.S),
+     "SAST-EXP-001", "Insecure CORS wildcard origin with credentials enabled", "HIGH",
+     "Restrict CORS origin to an explicit allow-list."),
+    ((".py",),
+     re.compile(r"app\.run\s*\([^)]*debug\s*=\s*True|DEBUG\s*=\s*True"),
+     "SAST-PY-010", "Web framework debug mode enabled", "MEDIUM",
+     "Disable DEBUG mode in production configurations."),
+    ((".py",),
+     re.compile(r"yaml\.load\s*\([^)]*\)(?!.*SafeLoader)"),
+     "SAST-PY-011", "Unsafe yaml.load() without SafeLoader", "HIGH",
+     "Use yaml.safe_load() or Loader=yaml.SafeLoader."),
+    ((".java", ".kt"),
+     re.compile(r"Runtime\.getRuntime\(\)\.exec\s*\(|new\s+ObjectInputStream\s*\("),
+     "SAST-JAVA-001", "Dangerous command execution or unsafe Java deserialization", "HIGH",
+     "Use ProcessBuilder with fixed arguments or safe serialization formats (JSON)."),
+    ((".go",),
+     re.compile(r"exec\.Command\s*\(\s*\"(?:sh|bash)\"\s*,\s*\"-c\""),
+     "SAST-GO-001", "Shell invocation via exec.Command('sh', '-c', ...)", "HIGH",
+     "Invoke the target binary directly with exec.Command(bin, arg1, arg2)."),
+]
+
+
+def _scan_python_ast(rel_path: str, text: str) -> list[dict[str, Any]]:
+    findings: list[dict[str, Any]] = []
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError):
+        return findings
+
+    tainted_vars: set[str] = set()
+    lines = text.splitlines()
+
+    def _is_tainted(node: ast.AST) -> bool:
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Name) and (sub.id in tainted_vars or sub.id in _TAINT_SOURCES_PY):
+                return True
+            if isinstance(sub, ast.Attribute) and sub.attr in _TAINT_SOURCES_PY:
+                return True
+        return False
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and _is_tainted(node.value):
+            for t in node.targets:
+                if isinstance(t, ast.Name):
+                    tainted_vars.add(t.id)
+        if isinstance(node, ast.Call):
+            fn_name = ""
+            if isinstance(node.func, ast.Name):
+                fn_name = node.func.id
+            elif isinstance(node.func, ast.Attribute):
+                fn_name = node.func.attr
+            if fn_name in _SINKS_PY and node.args and _is_tainted(node.args[0]):
+                rule_id, title, sev = _SINKS_PY[fn_name]
+                ln = getattr(node, "lineno", 1)
+                snip = lines[ln - 1].strip() if 1 <= ln <= len(lines) else ""
+                findings.append({
+                    "finding_id": f"SAST-AST-{len(findings) + 1:03d}",
+                    "rule_id": rule_id,
+                    "title": f"Tainted input reaches {title}",
+                    "description": f"Untrusted source flows into '{fn_name}()' in {rel_path}:{ln}.",
+                    "classification": "HEURISTIC_FLAG",
+                    "severity": sev,
+                    "confidence": "HIGH",
+                    "file_path": rel_path,
+                    "line": ln,
+                    "snippet": snip[:200],
+                    "evidence_kind": "taint",
+                    "remediation_text": f"Validate/sanitize untrusted input or avoid '{fn_name}()'.",
+                })
+            # subprocess(..., shell=True)
+            if fn_name in ("run", "Popen", "call", "check_output"):
+                for kw in node.keywords:
+                    if kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
+                        ln = getattr(node, "lineno", 1)
+                        snip = lines[ln - 1].strip() if 1 <= ln <= len(lines) else ""
+                        findings.append({
+                            "finding_id": f"SAST-SUB-{len(findings) + 1:03d}",
+                            "rule_id": "SAST-PY-006",
+                            "title": "Subprocess invoked with shell=True",
+                            "description": f"shell=True enables command injection if any argument is user-controlled ({rel_path}:{ln}).",
+                            "classification": "CONFIGURATION_RISK",
+                            "severity": "HIGH",
+                            "confidence": "HIGH",
+                            "file_path": rel_path,
+                            "line": ln,
+                            "snippet": snip[:200],
+                            "evidence_kind": "ast",
+                            "remediation_text": "Pass an argument list with shell=False.",
+                        })
+    return findings
+
+
+def _run_optional_semgrep(repo_dir: Path) -> tuple[list[dict[str, Any]], str | None]:
+    exe = shutil.which("semgrep")
+    if not exe:
+        return [], "Semgrep CLI not installed; using built-in AST/taint and framework rules."
+    try:
+        proc = subprocess.run(
+            [exe, "--json", "--quiet", "--no-git-ignore", "--config", "auto", str(repo_dir)],
+            capture_output=True,
+            text=True,
+            timeout=45,
+            env=scrubbed_env(),
+            shell=False,
+        )
+        if not proc.stdout.strip():
+            return [], f"Semgrep produced no JSON (exit {proc.returncode})."
+        data = json.loads(proc.stdout)
+        out: list[dict[str, Any]] = []
+        for r in data.get("results") or []:
+            extra = r.get("extra") or {}
+            sev = str(extra.get("severity") or "WARNING").upper()
+            sev_map = {"ERROR": "HIGH", "WARNING": "MEDIUM", "INFO": "LOW"}
+            out.append({
+                "finding_id": f"SEMGREP-{len(out) + 1:03d}",
+                "rule_id": str(r.get("check_id") or "semgrep"),
+                "title": str(extra.get("message") or r.get("check_id") or "Semgrep finding")[:160],
+                "description": str(extra.get("message") or ""),
+                "classification": "HEURISTIC_FLAG",
+                "severity": sev_map.get(sev, "MEDIUM"),
+                "confidence": "HIGH",
+                "file_path": str(r.get("path") or ""),
+                "line": (r.get("start") or {}).get("line"),
+                "snippet": str(extra.get("lines") or "")[:200],
+                "evidence_kind": "ast",
+                "remediation_text": "Review Semgrep rule guidance and remediate the vulnerable sink.",
+            })
+        issue = f"Semgrep reported errors (exit {proc.returncode})." if proc.returncode or data.get("errors") else None
+        return out, issue
+    except Exception as exc:
+        return [], f"Semgrep execution skipped ({type(exc).__name__}); using built-in AST/taint rules."
+
+
+class SastTaintScanner:
+    name = "sast_taint"
+    category = "sast"
+
+    def applicable(self, ctx: ScanContext) -> bool:
+        if ctx.inspection is None or getattr(ctx.inspection, "truncated", False):
+            return True
+        languages = set(ctx.inspection.languages)
+        return bool(languages & {"Python", "JavaScript", "TypeScript", "Java", "Kotlin", "Go"}
+                    or (languages and shutil.which("semgrep") and not getattr(ctx.http_client, "offline", False)))
+
+    def scan(self, ctx: ScanContext) -> dict[str, Any]:
+        findings: list[dict[str, Any]] = []
+        limitations: list[str] = []
+
+        if getattr(ctx.http_client, "offline", False):
+            sg_findings, sg_lim = [], "Semgrep remote rules disabled in offline mode."
+        else:
+            sg_findings, sg_lim = _run_optional_semgrep(ctx.repo_dir)
+        findings.extend(sg_findings)
+        if sg_lim:
+            limitations.append(sg_lim)
+
+        files_scanned = 0
+        for rel_path, size in walk_repo(ctx.repo_dir):
+            if size > 512 * 1024:
+                continue
+            ext = Path(rel_path).suffix.lower()
+            if ext not in (".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".java", ".kt", ".go"):
+                continue
+            text = safe_read_text(ctx.repo_dir, rel_path, max_bytes=512 * 1024)
+            if not text:
+                continue
+            files_scanned += 1
+            if ext == ".py":
+                findings.extend(_scan_python_ast(rel_path, text))
+            for exts, pat, rule_id, title, sev, rem in _FRAMEWORK_REGEX_RULES:
+                if ext not in exts:
+                    continue
+                for m in pat.finditer(text):
+                    ln = text.count("\n", 0, m.start()) + 1
+                    findings.append({
+                        "finding_id": f"SAST-FW-{len(findings) + 1:03d}",
+                        "rule_id": rule_id,
+                        "title": title,
+                        "description": f"Framework security rule {rule_id} matched in {rel_path}:{ln}.",
+                        "classification": "HEURISTIC_FLAG",
+                        "severity": sev,
+                        "confidence": "MEDIUM",
+                        "file_path": rel_path,
+                        "line": ln,
+                        "snippet": m.group(0).strip()[:200],
+                        "evidence_kind": "ast",
+                        "remediation_text": rem,
+                    })
+
+        return {
+            "findings": findings,
+            "limitations": limitations,
+            "meta": {"status": "ok", "files_scanned": files_scanned, "semgrep": sg_lim is None, "findings": len(findings)},
+        }
+
+
+register_scanner(SastTaintScanner())

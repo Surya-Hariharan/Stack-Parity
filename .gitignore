@@ -1,101 +1,58 @@
 # ==============================================================================
-# StackParity — Public-Safe .gitignore
-# Prevents main codebase, core logic, workflows, and internal docs from being committed.
+# StackParity .gitignore
+#
+# This repository is PRIVATE and holds the complete production source and test suite, so a fresh
+# checkout can build and verify the wheel and sdist on its own. Only secrets, local configuration,
+# caches, runtime data and build output are excluded. Do not make the repository public until the
+# owner has decided the licensing and distribution strategy (see docs/public/release-process.md).
 # ==============================================================================
 
-# Main codebase, core logic, tests & packaging
-# Expose only public package metadata, schemas, exporters, ecosystem registry, and entry-point stubs
-src/*
-!src/stackparity/
-src/stackparity/*
-!src/stackparity/__init__.py
-!src/stackparity/cli.py
-!src/core/
-src/core/*
-!src/core/__init__.py
-!src/core/models.py
-!src/core/finding_schema.py
-!src/core/safe_env.py
-!src/core/url_validator.py
-!src/core/http.py
-!src/ecosystems/
-!src/ecosystems/__init__.py
-!src/ecosystems/registry.py
-!src/config/
-src/config/*
-!src/config/__init__.py
-!src/config/constants.py
-!src/sbom/
-src/sbom/*
-!src/sbom/__init__.py
-!src/sbom/exporters.py
-!src/reporting/
-src/reporting/*
-!src/reporting/__init__.py
-!src/reporting/sarif.py
-!src/reporting/vex.py
-!src/reporting/json_exporter.py
-!src/vulnerability/
-src/vulnerability/*
-!src/vulnerability/__init__.py
-!src/vulnerability/vulnerability_models.py
-!src/ui/
-src/ui/*
-!src/ui/__init__.py
-!src/ui/theme.py
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+credentials*.json
+scanner.toml
+stackparity.toml
+.streamlit/secrets.toml
 
-tests/
-app.py
-!policies/
-policies/*
-!policies/default.yaml
-!policies/strict.yaml
+# Application state and runtime data (scan databases, clones, generated SBOMs, graphs, reports, patches)
+.stackparity/
+.sc-guardian/
+.workspaces/
+data/
+artifacts/
+*.db
+*.sqlite
+*.sqlite3
+
+# Build output (the dashboard assets are compiled from frontend/ by `npm run build`)
 dist/
 build/
 *.egg-info/
+src/stackparity/web_dist/
+frontend/dist/
+frontend/.vite/
+*.tsbuildinfo
 
-# Workflows & CI/CD automation (expose public CI matrix only)
-.github/*
-!.github/workflows/
-.github/workflows/*
-!.github/workflows/ci.yml
-.streamlit/
-
-# Docs: hide everything in docs/ (including docs/internal/) except the public view folder (docs/public/)
-docs/*
-docs/internal/
-!docs/public/
-!docs/public/**
-
-# Python artifacts & virtual environments
+# Python caches and virtual environments
 __pycache__/
 *.py[cod]
 .pytest_cache/
 .coverage
+.coverage.*
+htmlcov/
+.mypy_cache/
+.ruff_cache/
 .venv/
 venv/
 
-# Frontend (React / Vite / Node)
+# Node
 node_modules/
-frontend/node_modules/
-frontend/dist/
-frontend/.vite/
-*.tsbuildinfo
-src/stackparity/web_dist/
-
-# Local config, secrets & application state
-.env
-.env.*
-!.env.example
-scanner.toml
-stackparity.toml
-.stackparity/
-.sc-guardian/
-
-# Runtime data (clones, cache DB, generated SBOMs/reports/graphs)
-.workspaces/
-data/
-artifacts/
 
 # IDE & OS
 .idea/

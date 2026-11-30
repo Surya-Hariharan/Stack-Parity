@@ -1,0 +1,51 @@
+name: StackParity Release (PyPI Trusted Publishing)
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  verify-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+      - name: Install & test
+        run: |
+          uv venv .venv
+          uv pip install --python .venv -e ".[dev,dashboard]"
+          uv run --python .venv pytest -q
+      - name: Self-scan StackParity repository & generate SBOM
+        run: |
+          uv run --python .venv stackparity scan . --offline --no-ai --format sarif --out stackparity-self.sarif
+      - name: Build distribution artifacts (wheel + sdist)
+        run: uv build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-artifacts
+          path: |
+            dist/
+            stackparity-self.sarif
+
+  publish-pypi:
+    needs: verify-and-build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/stackparity
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-artifacts
+          path: dist-all
+      - name: Publish to PyPI via Trusted Publishing (OIDC)
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist-all/dist
+          attestations: true

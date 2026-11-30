@@ -1,0 +1,34 @@
+[theme]
+base = "dark"
+primaryColor = "#3B82F6"
+backgroundColor = "#0B0F17"
+secondaryBackgroundColor = "#111827"
+textColor = "#F1F5F9"
+borderColor = "#1E293B"
+font = "sans serif"
+
+# Semantic severity colors
+redColor = "#EF4444"
+orangeColor = "#F97316"
+yellowColor = "#EAB308"
+blueColor = "#38BDF8"
+greenColor = "#10B981"
+grayColor = "#94A3B8"
+
+# Chart categorical palette aligned with security severity tiers
+chartCategoricalColors = [
+    "#EF4444",
+    "#F97316",
+    "#EAB308",
+    "#38BDF8",
+    "#94A3B8",
+    "#10B981",
+    "#A78BFA"
+]
+
+[client]
+showErrorDetails = true
+toolbarMode = "minimal"
+
+[server]
+headless = true
