@@ -1,12 +1,16 @@
 # StackParity
 
-**CLI-first, local-first software supply-chain security platform** with unified CVE + Non-CVE detection, uncapped WebGL dependency graphing, isolated Git worktree remediation, human-approved pull requests, and an optional localhost dashboard.
+**CLI-first, local-first software supply-chain security platform** with CVE and non-CVE detection, dependency graphs, isolated Git worktree remediation, human-approved pull requests, and an optional localhost dashboard.
+
+> This public repository holds the dashboard source, schemas, exporters, ecosystem registry and CLI entry point. Building a runnable distribution requires the full engine workspace.
 
 ---
 
 ## Installation
 
 ### Isolated CLI (Recommended)
+
+These commands apply once a release is published to your package index.
 
 ```bash
 # Using pipx
@@ -22,7 +26,19 @@ uv tool install stackparity
 pipx install "stackparity[dashboard]"
 ```
 
-### From Source (Development)
+### From the full development workspace
+
+A built wheel includes the backend and the compiled dashboard assets.
+
+Build the frontend before creating a release wheel.
+
+```bash
+npm --prefix frontend ci
+npm --prefix frontend run build
+python -m pip wheel . --no-deps --wheel-dir dist
+```
+
+Install the development CLI from the full workspace.
 
 ```bash
 python -m venv .venv
@@ -39,8 +55,11 @@ pip install -e ".[dev,dashboard]"
 stackparity doctor
 
 # 2. Scan a local repository or public GitHub HTTPS URL
-stackparity scan .
+stackparity scan
+stackparity scan --offline
+stackparity sbom --out inventory.cdx.json
 stackparity scan https://github.com/owner/repo --deep
+stackparity scan --policy default --require-complete   # CI: fail if anything was skipped
 
 # 3. Preview or validate fixes in an isolated Git worktree (never modifies active files)
 stackparity fix --dry-run
@@ -55,15 +74,22 @@ stackparity dashboard
 
 ---
 
-## Core Capabilities
+## What a scan does
 
-- **Unified Security Engine**: Single LangGraph orchestration pipeline combining fused CycloneDX SBOMs (Syft, Trivy, built-in), OSV/NVD/KEV/EPSS correlation, package-level reachability, and modular Non-CVE detection.
-- **Modular Non-CVE Detection**:
-  - Supply-chain anomalies (mutable git/tarball sources, missing VCS links, digest mismatches, obfuscated install scripts).
-  - SAST & taint analysis (Python AST source-to-sink tainting, multi-language framework rules, optional Semgrep/Tree-sitter).
-  - Infrastructure-as-Code & CI/CD (Kubernetes, Terraform, Dockerfile, Compose, GitHub Actions, GitLab, Jenkins, CircleCI, Azure Pipelines).
-- **Unlimited-Node Dependency Graph**: Uncapped `O(V + E)` graph topology export with Sigma.js + Graphology WebGL progressive rendering, global search, and lazy subgraph expansion.
-- **Worktree-Isolated Remediation**: Applies patches in an isolated `git worktree`, runs compatibility checks and sandboxed tests, rescans, and opens PRs only after explicit human authorization.
+`stackparity scan` inspects the target, plans the stages that apply to it, and runs them: dependency extraction, CycloneDX SBOM generation and validation, optional registry metadata, the dependency graph, advisory matching, non-CVE analysis, risk scoring, remediation planning, policy evaluation and persistence. Nothing from the scanned repository is executed.
+
+| Mode | Behaviour |
+|---|---|
+| `scan` | OSV advisory matching, all local analysis, remediation planning. A stored scan of the same commit may be reused (remote targets). |
+| `scan --deep` | Also queries NVD, CISA KEV and package registries (including transitive resolution for some manifest-only projects). Always rescans. |
+| `scan --offline` | No network. Known vulnerabilities are reported as **not assessed**, never as zero. |
+
+Every result records its **coverage**: what was assessed, partially assessed or skipped. The terminal summary, reports, policy result and dashboard all show it.
+
+- **Detection**: OSV/NVD/KEV/EPSS correlation; typosquatting, package-risk, lockfile-history and suspicious-change analysis; Python AST taint analysis and pattern rules for several languages; optional Semgrep; Dockerfile, Compose, Kubernetes, Terraform and CI workflow rules.
+- **Finding classes**: confirmed vulnerability, observed change, heuristic flag and configuration risk are kept distinct.
+- **Remediation**: proposals with patches, validated in a temporary Git worktree. A push and pull request happen only after explicit authorization, and nothing is merged.
+- **Support levels**: each detected technology is labelled `supported`, `partial`, `detected-but-unsupported` or `unknown`. See the [support matrix](docs/public/support-matrix.md). StackParity does not cover every framework or ecosystem.
 
 ---
 
@@ -72,8 +98,9 @@ stackparity dashboard
 | Code | Meaning |
 |---|---|
 | `0` | Scan completed / policy gate passed |
-| `1` | Policy gate failed or blocking findings detected |
-| `2` | Execution, configuration, or authentication error |
+| `1` | Policy gate failed (`--policy`), or fix validation failed |
+| `2` | Execution or configuration error, or incomplete coverage with `--require-complete` |
+| `130` | Interrupted |
 
 ---
 
@@ -81,6 +108,10 @@ stackparity dashboard
 
 - [Architecture Overview](docs/public/architecture.md)
 - [CLI Reference](docs/public/cli-reference.md)
+- [Configuration](docs/public/configuration.md)
+- [Supported Ecosystems](docs/public/support-matrix.md)
+- [API and Data Contracts](docs/public/api-contracts.md)
+- [Scanners and Plugins](docs/public/plugins.md)
 - [Non-CVE Detection](docs/public/non-cve-detection.md)
 - [Remediation & Pull Requests](docs/public/remediation-and-prs.md)
 - [Security & Responsible AI](docs/public/security-and-ai.md)

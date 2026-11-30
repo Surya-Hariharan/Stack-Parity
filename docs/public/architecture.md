@@ -24,8 +24,22 @@ flowchart TD
     ASSEMBLE --> END([END])
 ```
 
-## Key Architectural Guarantees
+## Runtime and persistence
 
-1. **Single Authoritative Engine**: Both the `stackparity` CLI and the optional `127.0.0.1` Streamlit dashboard read and write the same SQLite store (`~/.stackparity/data/scanner.db` when installed, or local `data/scanner.db` in a checkout).
-2. **Standardized Finding Schema**: Every engine normalizes findings into `StandardFinding`, explicitly separating `CONFIRMED_VULNERABILITY` from `OBSERVED_CHANGE`, `HEURISTIC_FLAG`, and `CONFIGURATION_RISK`.
-3. **Uncapped Graph Model**: Dependency graphs preserve 100% of nodes, edges, and paths in `O(V + E)` and render progressively in WebGL via Sigma.js and Graphology.
+The Typer CLI and the optional Starlette/React dashboard call the same scan engine. The engine writes the final record to SQLite and keeps generated SBOMs in the configured artifact store. Both interfaces export the stored CycloneDX file. Local scans use the source directory in place. Pull request publication requires a separate authorized command.
+
+New installations keep state under `~/.stackparity`. Set `STACKPARITY_HOME` to select another directory. An existing development checkout with a scan database retains its original store unless an explicit home is supplied. See [Configuration](configuration.md).
+
+## Shared read model
+
+`reporting/view.py` derives coverage and every displayed figure from the stored result. The CLI summary, policy gate, reports and API use it, so interfaces cannot disagree. `core/capabilities.py` is the single tool registry behind `doctor`, `setup` and diagnostics.
+
+## Extension points
+
+Ecosystems, dependency parsers, non-CVE scanners, CI adapters and tools register themselves; installed packages are discovered through the `stackparity.plugins` entry-point group. See [Scanners and Plugins](plugins.md). The stage graph itself is fixed: stages are skipped or branch based on what was discovered, and branches for advisory and threat analysis run in parallel.
+
+## Coverage and failure handling
+
+A missing optional scanner, unresolved dependency, unavailable advisory source, failed stage or failed scanner appears in the result's coverage and limitations. A failing stage does not stop independent stages. Ctrl+C and dashboard cancellation take effect at the next stage boundary. See the [support matrix](support-matrix.md) and [API contracts](api-contracts.md).
+
+The graph retains the complete topology; the browser draws it incrementally. Evidence paths are subject to configured depth and count limits. The dashboard serves one scan job per server process.
