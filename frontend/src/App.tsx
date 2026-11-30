@@ -14,7 +14,7 @@ import { VulnerabilitiesPage } from "./pages/VulnerabilitiesPage";
 import type { Vulnerability } from "./types";
 
 export default function App() {
-  const { olderScans, moreHistory, error, scans, activeId, scan, loading, syncState, latencyMs, loadScan, submitDecision } = useScanSync();
+  const { olderScans, moreHistory, error, scans, activeId, scan, loading, syncState, latencyMs, loadScan, submitDecision, runRemediation } = useScanSync();
   const [theme, setTheme] = useState<Theme>(() => {
     try {
       return localStorage.getItem("sp-theme") === "light" ? "light" : "dark";
@@ -47,7 +47,7 @@ export default function App() {
     { id: "graph", label: "Dependency Graph", badge: counts?.graph_nodes },
     { id: "non_cve", label: "Non-CVE & Changes", badge: counts?.non_cve },
     { id: "pipeline", label: "Pipeline & Containers", badge: counts?.pipeline },
-    { id: "remediation", label: "Remediation", badge: counts?.remediations },
+    { id: "remediation", label: "Remediation", badge: scan?.remediation_lifecycle?.length ?? counts?.remediations },
     { id: "reports", label: "Reports & Exports" },
     { id: "diagnostics", label: "Diagnostics" },
   ];
@@ -82,7 +82,7 @@ export default function App() {
       {scan && tab === "non_cve" && <NonCvePage key={activeId} scan={scan} tokens={tokens} />}
       {scan && tab === "pipeline" && <PipelinePage key={activeId} scan={scan} tokens={tokens} />}
       {scan && tab === "remediation" && (
-        <RemediationPage key={activeId} scan={scan} tokens={tokens} onDecision={submitDecision} />
+        <RemediationPage key={activeId} scan={scan} tokens={tokens} onDecision={submitDecision} onRun={runRemediation} />
       )}
       {scan && tab === "reports" && <ReportsPage key={activeId} scan={scan} tokens={tokens} />}
       {scan && tab === "diagnostics" && <DiagnosticsPage key={activeId} scan={scan} tokens={tokens} />}

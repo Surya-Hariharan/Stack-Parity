@@ -1,3 +1,4 @@
+import { writeHeaders } from "../api";
 import { useEffect, useRef, useState } from "react";
 
 interface Job {
@@ -48,7 +49,7 @@ export function ScanControls({ onComplete }: { onComplete: (id: string) => void 
     setPending(true);
     setError("");
     try {
-      const res = await fetch("/api/job", { method, headers: { "Content-Type": "application/json" },
+      const res = await fetch("/api/job", { method, headers: writeHeaders(),
         body: JSON.stringify(method === "POST" ? { target, offline, deep } : {}) });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Request failed");

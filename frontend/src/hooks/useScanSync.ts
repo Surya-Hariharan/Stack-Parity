@@ -1,3 +1,4 @@
+import { writeHeaders } from "../api";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ScanListItem, ScanResult } from "../types";
 
@@ -74,12 +75,12 @@ export function useScanSync() {
   };
 
   const submitDecision = useCallback(
-    async (itemId: string, decision: "approved" | "rejected" | "needs_review", reason?: string) => {
+    async (itemId: string, decision: "approved" | "rejected" | "skipped" | "pending_review", reason?: string, choice?: string) => {
       if (!activeId) return "No scan is selected.";
       const res = await fetch(`/api/scans/${encodeURIComponent(activeId)}/remediation/${encodeURIComponent(itemId)}`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ decision, reason: reason || `Marked ${decision} via dashboard` }),
+        headers: writeHeaders(),
+        body: JSON.stringify({ decision, reason: reason || `Marked ${decision} via dashboard`, ...(choice ? { choice } : {}) }),
       });
       if (!res.ok) {
         const detail = await res.json().catch(() => null);
@@ -87,6 +88,21 @@ export function useScanSync() {
       }
       await loadScan(activeId);
       return null;
+    },
+    [activeId, loadScan]
+  );
+
+  const runRemediation = useCallback(
+    async (action: "validate" | "publish", runTests: boolean): Promise<{ ok: boolean; data: Record<string, unknown> }> => {
+      if (!activeId) return { ok: false, data: { error: "No scan is selected." } };
+      const res = await fetch(`/api/scans/${encodeURIComponent(activeId)}/remediation-actions/${action}`, {
+        method: "POST",
+        headers: writeHeaders(),
+        body: JSON.stringify({ run_tests: runTests, ...(action === "publish" ? { confirm: "publish" } : {}) }),
+      });
+      const data = await res.json().catch(() => ({ error: `Request failed (${res.status})` }));
+      await loadScan(activeId);
+      return { ok: res.ok, data };
     },
     [activeId, loadScan]
   );
@@ -156,5 +172,5 @@ export function useScanSync() {
     };
   }, [loadScan, refreshList]);
 
-  return { olderScans, moreHistory, error, scans, activeId, scan, loading, syncState, latencyMs, loadScan, refreshList, submitDecision };
+  return { olderScans, moreHistory, error, scans, activeId, scan, loading, syncState, latencyMs, loadScan, refreshList, submitDecision, runRemediation };
 }

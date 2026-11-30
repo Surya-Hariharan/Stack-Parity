@@ -228,6 +228,7 @@ export interface ScanResult {
   };
   remediation_runs?: Record<string, {status: string; tests: string; pr_url?: string; error?: string}>;
   approvals?: Record<string, ApprovalRecord>;
+  remediation_lifecycle?: RemediationCandidate[];
   pipeline?: {
     summary?: Record<string, unknown>;
     findings?: PipelineFinding[];
@@ -237,5 +238,34 @@ export interface ScanResult {
     nodes?: GraphNode[];
     edges?: GraphEdge[];
     relationships?: Record<string, Record<string, string>>;
+  };
+}
+
+export interface RemediationCandidate {
+  id: string;
+  kind: "dependency" | "code";
+  title: string;
+  severity: string;
+  confidence: string;
+  finding_ids: string[];
+  evidence: Array<Record<string, unknown>>;
+  targets: Array<{ path: string; line: number | null }>;
+  rationale: string;
+  compatibility: string;
+  recommendation: string;
+  alternatives: Array<{ key: string; title: string; risk: string; patch: boolean }>;
+  choice: string | null;
+  diff: string;
+  manual: boolean;
+  stale_reason: string;
+  lock_note: string;
+  changes: Array<{ package: string; from?: string; to: string; kind?: string }>;
+  status: {
+    state: string;
+    stale: boolean;
+    reason: string;
+    actor: string | null;
+    updated_at: string | null;
+    detail: { validation?: { status: string; tests: string; tests_detail?: string; error?: string | null; pr_url?: string | null }; pr_url?: string };
   };
 }
