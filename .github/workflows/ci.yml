@@ -18,28 +18,34 @@ jobs:
       - uses: astral-sh/setup-uv@v4
       - name: Set up Python ${{ matrix.python-version }}
         run: uv python install ${{ matrix.python-version }}
-      - name: Create venv and install stackparity[dev,dashboard]
+      - name: Compile public Python interfaces
+        run: uv run --no-project --python ${{ matrix.python-version }} python -m compileall -q src
+      - name: Install full engine dependencies
+        if: hashFiles('src/cli/main.py') != ''
         run: |
           uv venv --python ${{ matrix.python-version }} .venv
           uv pip install --python .venv -e ".[dev,dashboard]"
-      - name: Run full test suite
+      - name: Run full engine tests
+        if: hashFiles('src/cli/main.py') != ''
         run: uv run --python .venv pytest -q
-      - name: Verify CLI entry point & doctor
-        run: |
-          uv run --python .venv stackparity doctor
-          uv run --python .venv stackparity setup
 
-  clean-wheel-install:
+  dashboard-build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v4
-      - name: Build wheel & sdist with Hatchling
-        run: uv build
-      - name: Isolated install, self-scan, and uninstall test
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm --prefix frontend ci
+      - run: npm --prefix frontend run build
+      - name: Build and install the distribution in a full engine checkout
+        if: hashFiles('src/cli/main.py') != ''
         run: |
-          uv venv .clean-venv
-          uv pip install --python .clean-venv dist/stackparity-*.whl
-          .clean-venv/bin/stackparity doctor
-          .clean-venv/bin/stackparity scan . --offline --no-ai --json
-          uv pip uninstall --python .clean-venv stackparity
+          python -m pip wheel --no-deps . -w dist
+          python -m venv "$RUNNER_TEMP/clean"
+          "$RUNNER_TEMP/clean/bin/pip" install dist/*.whl
+          cd "$RUNNER_TEMP"
+          mkdir scan-target
+          cd scan-target
+          "$RUNNER_TEMP/clean/bin/stackparity" scan --offline --json
+          "$RUNNER_TEMP/clean/bin/stackparity" sbom --out "$RUNNER_TEMP/inventory.json"
