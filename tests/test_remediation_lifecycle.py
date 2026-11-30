@@ -120,7 +120,10 @@ def test_manual_and_published_candidates_cannot_be_approved(project):
             lifecycle.decide(db, scan, manual, "approved", "tester")
     rem = _by_id(scan)["REM-002"]
     lifecycle.decide(db, scan, rem, "approved", "tester")
-    lifecycle.transition(db, scan, rem, "pr_created", "tester", "PR opened")
+    with pytest.raises(LifecycleError):
+        lifecycle.transition(db, scan, rem, "pr_created", "tester", "skipping validation is not a valid transition")
+    for state in ("applied_in_isolation", "ready_for_pr", "pr_created"):
+        lifecycle.transition(db, scan, rem, state, "tester", state)
     with pytest.raises(LifecycleError):
         lifecycle.decide(db, scan, rem, "rejected", "tester")
     assert lifecycle.approved(db, scan) == [], "a change with a pull request is never published twice"

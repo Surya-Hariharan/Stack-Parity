@@ -238,37 +238,73 @@ async def api_remediation_decision(request) -> Response:  # type: ignore[no-unty
     return _json_resp({"status": "ok", "item_id": item_id, "state": status})
 
 
+def _run_payload(run, applied: list[str] | None = None) -> dict:
+    import hashlib
+    return {"validation_status": run.validation_status, "tests": run.tests_status, "tests_detail": run.tests_detail,
+            "rescan": run.rescan, "lockfiles": run.lockfiles, "lock_consistent": run.lock_consistent, "generated": sorted(run.generated),
+            "policy": run.policy, "diff": run.diff, "diff_sha256": hashlib.sha256(run.diff.encode()).hexdigest() if run.diff else None,
+            "files": run.files_changed, "branch": run.branch if run.published else None, "pr_url": run.pr_url,
+            "reused_pr": run.reused_pr, "applied": applied, "error": run.error}
+
+
 async def api_remediation_execute(request) -> Response:  # type: ignore[no-untyped-def]
-    """Validate the approved changes in an isolated worktree, or (action=publish) also open the pull request."""
+    """Approved changes through the shared lifecycle: ``validate`` in an isolated worktree, ``publish`` a pull request, or
+    ``apply`` them to the working tree. Same rules as the CLI: the scan's execution policy applies (network only with
+    ``allow_network``), publication and application each need their own confirmation, and ``apply`` writes only the
+    validated diff the page displayed (``expected_diff_sha256``)."""
+    from core import netpolicy
     from remediation import lifecycle
     body = await _write_body(request)
     if isinstance(body, Response):
         return body
     action = request.path_params["action"]
-    run_tests = body.get("run_tests") is True
+    if action not in ("validate", "publish", "apply"):
+        return _json_resp({"error": "Unknown action"}, 404)
+    flags = {k: body.get(k) is True for k in ("run_tests", "lockfiles", "allow_network", "include_lockfiles", "allow_stale_lockfile")}
     db = _db()
     data = db.load_scan(request.path_params["scan_id"])
     if not data:
         return _json_resp({"error": "Scan not found"}, 404)
+    policy = netpolicy.for_scan(data)
+    if policy.offline and flags["allow_network"]:
+        policy = policy.authorize(["compatibility", "package_manager", "git_remote", "pr_publish"], f"{_local_user()} (dashboard)")
     publish = None
     if action == "publish":
         if body.get("confirm") != "publish":
             return _json_resp({"error": "Publishing needs explicit confirmation"}, 400)
+        if not policy.allows("git_remote") or not policy.allows("pr_publish"):
+            return _json_resp({"error": f"This scan ran offline ({policy.origin}). Publishing needs network access: confirm it with allow_network."}, 409)
         from cli.remediate import git_context
         root = lifecycle.repo_root_of(data)
         ctx = await asyncio.to_thread(git_context, root) if root else {"problems": ["Repository not available locally"]}
         if not (ctx.get("provider") == "github" and ctx.get("gh_auth")):
             return _json_resp({"error": "A pull request cannot be opened from here: " + " ".join(ctx.get("problems") or []) +
                                " Use 'stackparity pr' for a patch export."}, 409)
-        publish = lambda run: True  # noqa: E731 - the user confirmed this exact action in the dashboard
-    elif action != "validate":
-        return _json_resp({"error": "Unknown action"}, 404)
-    run, _, error = await asyncio.to_thread(lifecycle.validate_approved, db, data, _local_user(), run_tests=run_tests, publish=publish)
+
+        def publish(run) -> bool:  # the user confirmed this exact action in the dashboard; stale lockfiles need their own consent
+            return run.lock_consistent or flags["allow_stale_lockfile"]
+    if action == "apply":
+        if body.get("confirm") != "apply":
+            return _json_resp({"error": "Applying to the working tree needs explicit confirmation"}, 400)
+        if not isinstance(body.get("expected_diff_sha256"), str):
+            return _json_resp({"error": "Validate first and send the expected_diff_sha256 of the diff you reviewed"}, 400)
+    run, files, error = await asyncio.to_thread(lifecycle.validate_approved, db, data, _local_user(), run_tests=flags["run_tests"],
+                                                lockfiles=flags["lockfiles"], publish=publish, policy=policy)
     if error:
         return _json_resp({"error": error}, 409)
-    return _json_resp({"validation_status": run.validation_status, "tests": run.tests_status, "tests_detail": run.tests_detail,
-                       "rescan": run.rescan, "lockfiles": run.lockfiles, "diff": run.diff, "files": run.files_changed,
-                       "branch": run.branch if run.published else None, "pr_url": run.pr_url, "error": run.error})
+    if action == "publish" and not run.published and not run.error:
+        run.error = "Not published: a lockfile does not match its manifest (send allow_stale_lockfile to accept that)."
+    if action != "apply":
+        return _json_resp(_run_payload(run))
+    payload = _run_payload(run)
+    if payload["diff_sha256"] != body["expected_diff_sha256"]:
+        return _json_resp({**payload, "error": "The validated diff differs from the one you reviewed; review the new diff and apply again."}, 409)
+    try:
+        written = await asyncio.to_thread(lifecycle.apply_to_working_tree, db, data, run, *files, _local_user(),
+                                          include_generated=flags["include_lockfiles"], allow_inconsistent_lockfile=flags["allow_stale_lockfile"])
+    except lifecycle.LifecycleError as exc:
+        return _json_resp({**payload, "error": str(exc)}, 409)
+    return _json_resp(_run_payload(run, written))
 
 
 async def api_export_scan(request) -> Response:  # type: ignore[no-untyped-def]
@@ -388,6 +424,79 @@ async def api_unknown(request) -> Response:  # type: ignore[no-untyped-def]
     return _json_resp({"error": "Unknown API endpoint"}, 404)
 
 
+_SECURITY_HEADERS = [
+    (b"referrer-policy", b"no-referrer"),
+    (b"x-content-type-options", b"nosniff"),
+    (b"x-frame-options", b"DENY"),
+    (b"cross-origin-opener-policy", b"same-origin"),
+    (b"cross-origin-resource-policy", b"same-origin"),
+    (b"content-security-policy", b"default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; "
+                                 b"connect-src 'self' ws://127.0.0.1:* ws://localhost:*; worker-src 'self' blob:; "
+                                 b"frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"),
+]
+
+
+class SecurityHeaders:
+    """Pure ASGI middleware: no referrer (the session token never appears in URLs, and links leak nothing), no framing,
+    no MIME sniffing, a same-origin content policy, and no caching of API responses."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        is_api = scope.get("path", "").startswith("/api/")
+
+        async def wrapped(message):
+            if message["type"] == "http.response.start":
+                headers = [(k, v) for k, v in message.get("headers", []) if k.lower() not in {h for h, _ in _SECURITY_HEADERS}]
+                headers += _SECURITY_HEADERS
+                if is_api and not any(k.lower() == b"cache-control" for k, _ in headers):
+                    headers.append((b"cache-control", b"no-store"))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, wrapped)
+
+
+def _watch_parent() -> None:
+    """Exit when the ``stackparity dashboard`` process that started this server is gone, however it ended (Ctrl+C, a closed
+    terminal, a kill), so the server never outlives its launcher and keeps the port. Active only when the launcher set
+    STACKPARITY_PARENT_PID."""
+    raw = os.environ.get("STACKPARITY_PARENT_PID", "")
+    if not raw.isdigit():
+        return
+    pid = int(raw)
+    if os.name == "nt":
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE: holding the handle also pins the PID
+        if not handle:
+            os._exit(0)
+
+        def wait() -> None:
+            kernel32.WaitForSingleObject(handle, 0xFFFFFFFF)
+            os._exit(0)
+    else:
+        import time
+        original = os.getppid()
+
+        def wait() -> None:
+            while True:
+                if os.getppid() != original:
+                    os._exit(0)
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    os._exit(0)
+                except PermissionError:
+                    pass
+                time.sleep(1)
+    threading.Thread(target=wait, name="stackparity-parent-watchdog", daemon=True).start()
+
+
 def create_app() -> Starlette:
     routes: list[Any] = [
         Route("/api/job", api_job, methods=["GET", "POST", "DELETE"]),
@@ -411,7 +520,9 @@ def create_app() -> Starlette:
     app = Starlette(debug=False, routes=routes)
     app.state.job = {"status": "idle"}
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
+    app.add_middleware(SecurityHeaders)
     return app
 
 
 app = create_app()
+_watch_parent()

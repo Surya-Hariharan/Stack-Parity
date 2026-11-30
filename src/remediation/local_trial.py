@@ -1,9 +1,10 @@
-"""Clone -> apply -> test -> validate -> (then) accept or ignore, for projects scanned from a local folder.
+"""Clone -> apply -> test -> validate, for the legacy dashboard's read-only "Resolve" preview of a local-folder scan.
 
-``run_trial`` never touches the real folder. It copies the project into a scratch clone, applies the proposed fix there
-(manifest patch + lockfile refresh), rescans the clone, optionally runs the project's own build/tests in the Docker sandbox, and
-keeps only the files that changed ("validated files") together with the hashes of the originals. ``accept_validated`` then copies
-exactly those tested files into the real folder (after checking the originals are unchanged); ``undo`` is in ``apply_local``.
+``run_trial`` never touches the real folder. It copies the project into a scratch clone under StackParity's home, applies the
+proposed fix there (manifest patch + lockfile refresh), rescans the clone and optionally runs the project's own build/tests in
+the Docker sandbox. Writing changes into the real folder is not done here: that goes through ``remediation.lifecycle`` (exact
+diff review, approval bound to the revision and patch, isolated validation, a final confirmation), from
+``stackparity fix --apply --to-working-tree`` or the dashboard.
 """
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ from typing import Any, Callable, Optional
 
 from config.constants import IGNORED_DIRS
 from config.settings import Settings, get_settings
-from remediation.apply_local import _safe, _state_file, _store, apply_in_place, applied_record
+from remediation.apply_local import _store, apply_in_place
 
 BLOCKING = ("CRITICAL", "HIGH")
 SKIP = set(IGNORED_DIRS) | {".guardian"}
@@ -329,50 +330,6 @@ def _run_tests(s: Settings, clone: Path, root: Path, rem: dict, say: Callable[[s
         finally:
             _rm(base)
     return out
-
-
-def accept_validated(root: Path | str, rem: dict) -> dict[str, Any]:
-    """Copy the files that passed validation into the real folder (originals backed up first, unchanged-since-trial check)."""
-    root = Path(root).resolve()
-    trial = _load_any(root, rem)
-    if not trial or trial.get("status") != "passed":
-        return {"status": "error", "error": "This proposal has not passed validation. Validate it first."}
-    if applied_record(root, rem):
-        return {"status": "error", "error": "Already applied. Use Undo to revert it."}
-    vdir = _trial_dir(root, rem) / "validated"
-    files = trial.get("files") or {}
-    for rel, h in files.items():
-        if _sha(root / rel) != h["base_sha"]:
-            return {"status": "error", "error": f"`{rel}` changed since it was validated. Re-run validation before accepting."}
-        if not (vdir / rel).exists():
-            return {"status": "error", "error": f"validated copy of `{rel}` is missing; re-run validation."}
-    stamp = time.strftime("%Y%m%dT%H%M%S")
-    bdir = _store(root) / "backups" / f"{rem['id']}-{stamp}"
-    backups: dict[str, str] = {}
-    written: list[str] = []
-    try:
-        for rel in files:
-            dst = _safe(root, rel)
-            if dst.exists():
-                b = bdir / rel
-                b.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(dst, b)
-                backups[rel] = str(b)
-        for rel in files:
-            shutil.copy2(vdir / rel, _safe(root, rel))
-            written.append(rel)
-    except OSError as e:
-        for rel in written:
-            if rel in backups:
-                shutil.copy2(backups[rel], root / rel)
-        return {"status": "error", "error": f"Could not write the files: {e}"}
-    rec = {"status": "success", "id": rem["id"], "title": rem.get("title", ""), "files": list(files), "lock": trial.get("lock") or {}, "backup_dir": str(bdir), "backups": backups,
-           "applied_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "validated": True,
-           "fixed": (trial.get("comparison") or {}).get("fixed") or []}
-    sf = _state_file(root, rem)
-    sf.parent.mkdir(parents=True, exist_ok=True)
-    sf.write_text(json.dumps(rec, indent=2), encoding="utf-8")
-    return rec
 
 
 def _load_any(root: Path, rem: dict) -> Optional[dict]:

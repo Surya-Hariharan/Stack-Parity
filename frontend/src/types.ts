@@ -229,6 +229,8 @@ export interface ScanResult {
   remediation_runs?: Record<string, {status: string; tests: string; pr_url?: string; error?: string}>;
   approvals?: Record<string, ApprovalRecord>;
   remediation_lifecycle?: RemediationCandidate[];
+  /** Execution/network policy the scan ran under; remediation of an offline scan stays offline unless network is allowed. */
+  execution_policy?: { mode: "online" | "offline"; origin: string; authorized?: string[] };
   pipeline?: {
     summary?: Record<string, unknown>;
     findings?: PipelineFinding[];
@@ -239,6 +241,26 @@ export interface ScanResult {
     edges?: GraphEdge[];
     relationships?: Record<string, Record<string, string>>;
   };
+}
+
+export type RemediationAction = "validate" | "publish" | "apply";
+
+export interface RemediationOptions {
+  run_tests?: boolean;
+  lockfiles?: boolean;
+  allow_network?: boolean;
+  include_lockfiles?: boolean;
+  allow_stale_lockfile?: boolean;
+  expected_diff_sha256?: string;
+}
+
+export interface LockfileResult {
+  lockfile: string;
+  adapter: string;
+  status: string;
+  detail: string;
+  command: string;
+  consistent: boolean;
 }
 
 export interface RemediationCandidate {
@@ -259,6 +281,8 @@ export interface RemediationCandidate {
   manual: boolean;
   stale_reason: string;
   lock_note: string;
+  applicability?: string;
+  validation_requirements?: string;
   changes: Array<{ package: string; from?: string; to: string; kind?: string }>;
   status: {
     state: string;

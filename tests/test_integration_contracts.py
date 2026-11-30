@@ -211,20 +211,35 @@ REMEDIATION = {"id": "REM-001", "source_package": "requests", "action": "upgrade
                "patch": {"path": "requirements.txt", "diff": "--- a/requirements.txt\n+++ b/requirements.txt\n@@ -1 +1 @@\n-requests==2.19.0\n+requests==2.32.0\n"}}
 
 
+def _lifecycle_scan(git_repo, scan_id="s1"):
+    from config.settings import get_settings
+    from storage.database import Database
+    db = Database(get_settings().db_path)
+    item = {**REMEDIATION, "ecosystem": "PyPI", "changes": [{"package": "requests", "from": "2.19.0", "to": "2.32.3", "kind": "bump"}]}
+    db.save_scan({"repo": {"scan_id": scan_id, "url": "local:repo", "name": "repo", "scan_timestamp": "2026-01-01T00:00:00Z", "source": "local",
+                           "commit_sha": _git(git_repo, "rev-parse", "HEAD"), "local_path": str(git_repo)},
+                  "status": "completed", "summary": {}, "execution_policy": {"mode": "offline", "origin": "test"},
+                  "remediation": {"items": [item]}})
+    return db, db.load_scan(scan_id)
+
+
 def test_branch_delivery_requires_approval_and_leaves_checkout_alone(git_repo):
-    from remediation.delivery import commit_and_create_pr_branch
+    from remediation import delivery, lifecycle
+    assert not hasattr(delivery, "commit_and_create_pr_branch"), "the approval-less branch helper must stay removed"
     (git_repo / "notes.txt").write_text("uncommitted work")
     head, branch = _git(git_repo, "rev-parse", "HEAD"), _git(git_repo, "branch", "--show-current")
-    status = _git(git_repo, "status", "--porcelain")
-    repo = {"name": "repo", "url": "local:repo", "local_path": str(git_repo)}
-    assert commit_and_create_pr_branch(git_repo, dict(REMEDIATION), repo)["status"] == "error"
-    done = commit_and_create_pr_branch(git_repo, dict(REMEDIATION), repo, {"state": "approved", "actor": "tester", "reason": "ok"})
-    assert done["status"] == "success", done
+    status, branches = _git(git_repo, "status", "--porcelain"), _git(git_repo, "branch", "--list")
+    db, scan = _lifecycle_scan(git_repo)
+    run, _, error = lifecycle.validate_approved(db, scan, "tester")
+    assert run is None and "No approved changes" in error
+    lifecycle.decide(db, scan, lifecycle.candidates(scan)[0], "approved", "tester", "ok")
+    run, _, error = lifecycle.validate_approved(db, scan, "tester")
+    assert error is None and run.patch_applied and "+requests==2.32.3" in run.diff, run.error
     assert _git(git_repo, "rev-parse", "HEAD") == head
     assert _git(git_repo, "branch", "--show-current") == branch
     assert _git(git_repo, "status", "--porcelain") == status
+    assert _git(git_repo, "branch", "--list") == branches, "no StackParity branch is left behind"
     assert (git_repo / "requirements.txt").read_bytes() == b"requests==2.19.0\n"
-    assert "requests==2.32.0" in _git(git_repo, "show", f"{done['branch']}:requirements.txt")
     assert _git(git_repo, "worktree", "list").count("\n") == 0
 
 
@@ -262,15 +277,16 @@ def test_history_shows_real_repository_and_assessment(tmp_path):
 
 
 def test_worktree_validation_leaves_no_branch_or_history(git_repo):
-    from config.settings import get_settings
-    from remediation.worktree_pr import validate_and_prepare_worktree
-    from storage.database import Database
+    from remediation import lifecycle, worktree_pr
+    assert not hasattr(worktree_pr, "validate_and_prepare_worktree"), "the single-proposal path that could push must stay removed"
+    db, scan = _lifecycle_scan(git_repo)
+    stored = [s["scan_id"] for s in db.list_scans(5)]
     branches = _git(git_repo, "branch", "--list")
-    outcome = validate_and_prepare_worktree(git_repo, dict(REMEDIATION), {"name": "repo", "url": "local:repo"}, rescan=True,
-                                            baseline_findings=[], baseline={})
-    assert outcome.patch_applied and outcome.error is None
+    lifecycle.decide(db, scan, lifecycle.candidates(scan)[0], "approved", "tester", "ok")
+    run, _, error = lifecycle.validate_approved(db, scan, "tester")
+    assert error is None and run.patch_applied and run.error is None
     assert _git(git_repo, "branch", "--list") == branches
-    assert Database(get_settings().db_path).list_scans(5) == []
+    assert [s["scan_id"] for s in db.list_scans(5)] == stored, "the isolated rescan is not stored as a user scan"
 
 
 def test_components_added_to_external_inventory_keep_their_service(tmp_path):

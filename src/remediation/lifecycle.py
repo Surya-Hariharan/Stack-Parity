@@ -23,12 +23,33 @@ from typing import Any, Optional
 from remediation import code_fixes, patchers
 
 STATES = ("proposed", "pending_review", "approved", "rejected", "skipped", "applied_in_isolation",
-          "validation_passed", "validation_failed", "ready_for_pr", "pr_created")
+          "validation_passed", "validation_failed", "ready_for_pr", "pr_created", "applied")
 DECISIONS = ("approved", "rejected", "skipped", "pending_review")
 # states whose meaning depends on the exact patch and files: invalidated when either changes
 BOUND = ("approved", "applied_in_isolation", "validation_passed", "validation_failed", "ready_for_pr")
 APPLICABLE = ("approved", "applied_in_isolation", "validation_passed", "ready_for_pr")
+TERMINAL = ("pr_created", "applied")
+# The only way into "approved", "rejected" or "skipped" is decide(); the execution states below can only follow an approval.
+_TRANSITIONS = {
+    "applied_in_isolation": APPLICABLE,
+    "validation_passed": ("applied_in_isolation",),
+    "validation_failed": ("applied_in_isolation",),
+    "ready_for_pr": ("applied_in_isolation", "validation_passed"),
+    "pr_created": ("ready_for_pr",),
+    "applied": ("ready_for_pr", "validation_passed"),
+    "pending_review": tuple(s for s in STATES if s not in TERMINAL),
+}
 LOCK_SECONDS = 900
+
+
+def approval_ttl_seconds() -> int:
+    """How long an approval stays valid (STACKPARITY_APPROVAL_TTL_HOURS, default 168 = 7 days)."""
+    import os
+    try:
+        hours = float(os.environ.get("STACKPARITY_APPROVAL_TTL_HOURS", "168"))
+    except ValueError:
+        hours = 168.0
+    return int(max(hours, 0.0) * 3600)
 _SEV_RANK = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1}
 
 SCHEMA = """
@@ -77,6 +98,8 @@ class Candidate:
     changes: list[dict] = field(default_factory=list)
     patch_path: str = ""
     line_text: str = ""
+    applicability: str = ""                     # conditions verified before the change was proposed
+    validation_requirements: str = ""           # what must be checked after applying it
 
     @property
     def patch_sha(self) -> str:
@@ -190,6 +213,10 @@ def _dependency_candidate(scan: dict, item: dict, root: Optional[Path]) -> Candi
         return cand
     cand.patch_path = patch.get("path") or ""
     cand.targets = [{"path": cand.patch_path, "line": None}]
+    cand.applicability = (f"{cand.patch_path} still declares the scanned version(s); the ecosystem patcher rewrites only those "
+                          "declarations and refuses anything it cannot parse.")
+    cand.validation_requirements = ("Regenerate and verify the lockfile (--lockfiles), run the test suite (--run-tests), and confirm the "
+                                    "rescan no longer reports the advisories.")
     if root is None:  # remote scan: the stored diff can be shown, never applied
         cand.diff = patch.get("diff") or ""
         cand.stale_reason = "The scanned repository is not available locally, so the change cannot be applied from here."
@@ -252,6 +279,8 @@ def _code_candidates(scan: dict, root: Optional[Path], choices: dict[str, str]) 
             cand.rationale = f"{rule.rationale} Finding: {f.get('title')}."
             cand.compatibility = rule.risk
             cand.confidence = rule.confidence
+            cand.applicability = rule.applicability
+            cand.validation_requirements = rule.validation
             cand.diff = patchers.unified_diff(path, text, new_text)
         out.append(cand)
     return out
@@ -319,12 +348,17 @@ def status(db, scan: dict, cand: Candidate, rec: Optional[dict] = None) -> dict:
            "updated_at": rec.get("updated_at"), "detail": rec.get("detail") or {}}
     if rec["state"] in BOUND:
         why = ""
+        approved_at = (rec.get("detail") or {}).get("approved_at")
         if not cand.diff or cand.manual:
             why = "the change can no longer be generated from the current files"
         elif rec.get("patch_sha") != cand.patch_sha:
             why = "the proposed patch changed after the decision"
         elif rec.get("revision") != revision(repo_root_of(scan), [t["path"] for t in cand.targets if t.get("path")]):
             why = "the repository revision or an affected file changed after the decision"
+        elif not approved_at:
+            why = "no approval time was recorded for it"
+        elif time.time() - _epoch(approved_at) > approval_ttl_seconds():
+            why = f"it expired (approvals are valid for {approval_ttl_seconds() // 3600} hours)"
         if why:
             reason = f"Approval invalidated: {why}. Review it again."
             _write(db, scan, cand, "pending_review", "stackparity", reason, binding=False)
@@ -338,6 +372,8 @@ def decide(db, scan: dict, cand: Candidate, decision: str, actor: str, reason: s
     current = status(db, scan, cand)
     if current["state"] == "pr_created":
         raise LifecycleError(f"{cand.id} already has a pull request; it cannot be decided again.")
+    if current["state"] == "applied":
+        raise LifecycleError(f"{cand.id} was already applied to the working tree; rescan to review the repository as it is now.")
     if choice and choice != cand.choice:
         if not any(a["key"] == choice and a.get("patch") for a in cand.alternatives):
             raise LifecycleError(f"{cand.id} has no alternative named {choice!r}")
@@ -347,7 +383,8 @@ def decide(db, scan: dict, cand: Candidate, decision: str, actor: str, reason: s
             raise LifecycleError(f"{cand.id} has no automatic change to approve; it is a manual recommendation.")
         if cand.stale_reason:
             raise LifecycleError(cand.stale_reason)
-    _write(db, scan, cand, decision, actor, reason or f"{decision.replace('_', ' ')} after reviewing the diff")
+    detail = {"approved_at": _now(), "approved_patch_sha": cand.patch_sha} if decision == "approved" else {"approved_at": None}
+    _write(db, scan, cand, decision, actor, reason or f"{decision.replace('_', ' ')} after reviewing the diff", detail)
     return status(db, scan, cand)
 
 
@@ -357,9 +394,23 @@ def _rechoose(scan: dict, cand: Candidate, choice: str) -> Candidate:
 
 
 def transition(db, scan: dict, cand: Candidate, state: str, actor: str, reason: str, detail: Optional[dict] = None) -> None:
+    """Move ``cand`` along the execution states. Review decisions (approve, reject, skip) are only possible through decide()."""
     if state not in STATES:
         raise LifecycleError(f"Unknown state {state}")
+    allowed = _TRANSITIONS.get(state)
+    if allowed is None:
+        raise LifecycleError(f"{state} is a review decision; record it with decide() after the diff was reviewed.")
+    current = status(db, scan, cand)["state"]
+    if current not in allowed:
+        raise LifecycleError(f"{cand.id} is {current.replace('_', ' ')}; it cannot move to {state.replace('_', ' ')}.")
     _write(db, scan, cand, state, actor, reason, detail)
+
+
+def _epoch(stamp: str) -> float:
+    try:
+        return datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def acquire(db, scan_id: str, ids: list[str]) -> bool:
@@ -437,12 +488,17 @@ def combined_diff(files: dict[str, str], originals: dict[str, str]) -> str:
 
 # ---------------------------------------------------------------------------------------------------------------- execution
 def validate_approved(db, scan: dict, actor: str, *, run_tests: bool = False, lockfiles: bool = False, publish=None,
-                      base: Optional[str] = None) -> tuple[Any, Optional[tuple[dict, dict]], Optional[str]]:
+                      base: Optional[str] = None, policy=None, allow_build_code: bool = False
+                      ) -> tuple[Any, Optional[tuple[dict, dict]], Optional[str]]:
     """Validate (and optionally publish) the approved changes in an isolated worktree; record every state transition.
 
+    ``policy`` defaults to the execution policy the scan ran under (an offline scan is validated offline); pass
+    ``netpolicy.for_scan(scan).authorize([...], actor)`` only after the user explicitly allowed network access for this step.
     Returns (IsolatedRun or None, (files, originals) or None, error message or None). Shared by the CLI and the dashboard.
     """
+    from core import netpolicy
     from remediation.worktree_pr import run_isolated
+    policy = policy or netpolicy.for_scan(scan)
     root = repo_root_of(scan)
     chosen = approved(db, scan)
     if not chosen:
@@ -457,9 +513,12 @@ def validate_approved(db, scan: dict, actor: str, *, run_tests: bool = False, lo
             files, originals = materialize(root, chosen)
         except LifecycleError as exc:
             return None, None, str(exc)
-        run = run_isolated(root, scan, chosen, files, run_tests=run_tests, regenerate_locks=lockfiles, publish=publish, base_branch=base)
+        run = run_isolated(root, scan, chosen, files, run_tests=run_tests, regenerate_locks=lockfiles, publish=publish, base_branch=base,
+                           policy=policy, allow_build_code=allow_build_code)
         validation = {"status": run.validation_status, "tests": run.tests_status, "tests_detail": run.tests_detail, "rescan": run.rescan,
-                      "lockfiles": run.lockfiles, "error": run.error, "branch": run.branch, "pr_url": run.pr_url, "at": _now()}
+                      "lockfiles": run.lockfiles, "lock_consistent": run.lock_consistent, "policy": run.policy, "error": run.error,
+                      "branch": run.branch, "pr_url": run.pr_url, "patch_sha": hashlib.sha256(run.diff.encode()).hexdigest() if run.diff else None,
+                      "at": _now()}
         for cand in chosen:
             if not run.patch_applied:
                 continue
@@ -473,7 +532,77 @@ def validate_approved(db, scan: dict, actor: str, *, run_tests: bool = False, lo
             if run.published and run.pr_url:
                 transition(db, scan, cand, "pr_created", actor, f"Pull request {run.pr_url}", {"pr_url": run.pr_url, "branch": run.branch})
         db.save_remediation_run(scan["repo"]["scan_id"], ",".join(ids), {"status": run.validation_status, "tests": run.tests_status,
-                                                                         "error": run.error, "pr_url": run.pr_url, "items": ids})
+                                                                         "error": run.error, "pr_url": run.pr_url, "items": ids,
+                                                                         "lock_consistent": run.lock_consistent, "policy": run.policy})
         return run, (files, originals), None
     finally:
         release(db, scan["repo"]["scan_id"], ids)
+
+
+def apply_to_working_tree(db, scan: dict, run, files: dict[str, str], originals: dict[str, str], actor: str, *,
+                          include_generated: bool = False, allow_inconsistent_lockfile: bool = False) -> list[str]:
+    """Write a validated run into the user's checkout. The only function that changes a user's repository files.
+
+    Refuses unless every candidate of ``run`` is still approved and validated in this lifecycle (not rejected, skipped,
+    expired, stale or failed), validation did not fail, and every affected file is byte-for-byte what was reviewed.
+    Regenerated lockfiles are written only with ``include_generated`` (the caller showed them and the user agreed). A run that
+    left a lockfile out of step with its manifest is refused unless ``allow_inconsistent_lockfile`` (the user was told which
+    command to run). Writes are atomic per file and rolled back on error. Returns the paths written.
+    """
+    import os
+    root = repo_root_of(scan)
+    if root is None:
+        raise LifecycleError("The scanned repository is not available locally.")
+    if run is None or not run.patch_applied:
+        raise LifecycleError("Nothing was validated; run the isolated validation first.")
+    if run.validation_status == "failed":
+        raise LifecycleError("Validation failed; nothing was written.")
+    recs = records(db, scan["repo"]["scan_id"])
+    current = {c.id: c for c in candidates(scan, {k: v["choice"] for k, v in recs.items() if v.get("choice")}, include_manual=False)}
+    for item in run.item_ids:
+        cand = current.get(item)
+        st = status(db, scan, cand, recs.get(item))["state"] if cand else "missing"
+        if st not in ("ready_for_pr", "validation_passed"):
+            raise LifecycleError(f"{item} is {st.replace('_', ' ')}, not an approved and validated change; nothing was written.")
+    approved_now = {c.id for c in approved(db, scan)}
+    if approved_now != set(run.item_ids):
+        raise LifecycleError("The set of approved changes differs from the validated set; validate again before applying.")
+    try:
+        expected, _ = materialize(root, [current[i] for i in run.item_ids])
+    except LifecycleError as exc:
+        raise LifecycleError(f"The approved changes no longer apply to the current files: {exc}") from exc
+    if expected != files:
+        raise LifecycleError("The validated contents differ from the approved changes; validate again before applying.")
+    plan = dict(files)
+    before = dict(originals)
+    if run.generated and not include_generated:
+        raise LifecycleError("Validation regenerated lockfile(s) " + ", ".join(sorted(run.generated)) + " that were not part of the reviewed diff; "
+                             "review them and include them explicitly.")
+    if not run.lock_consistent and not allow_inconsistent_lockfile:
+        stale = [e["lockfile"] for e in run.lockfiles if not (e["status"] == "regenerated" and e["consistent"])]
+        raise LifecycleError(f"{', '.join(stale)} was not regenerated and verified; applying only the manifest would leave them inconsistent.")
+    if include_generated:
+        plan.update(run.generated)
+        before.update(run.generated_originals)
+    for rel, text in before.items():
+        if read_file(root, rel) != text and not (rel in run.generated_originals and read_file(root, rel) is None and text == ""):
+            raise LifecycleError(f"{rel} changed since the review; nothing was written. Rescan and review again.")
+    written: list[str] = []
+    try:
+        for rel, text in plan.items():
+            target = safe_target(root, rel)
+            tmp = target.with_name(f".{target.name}.stackparity-{os.getpid()}.tmp")
+            tmp.write_bytes(text.encode("utf-8"))
+            os.replace(tmp, target)
+            written.append(rel)
+    except (OSError, LifecycleError) as exc:
+        for rel in written:
+            try:
+                safe_target(root, rel).write_bytes(before.get(rel, "").encode("utf-8"))
+            except (OSError, LifecycleError):
+                pass
+        raise LifecycleError(f"Writing failed and the {len(written)} file(s) already written were restored: {exc}") from exc
+    for item in run.item_ids:  # states were verified above; the files now differ, so do not re-derive the binding
+        _write(db, scan, current[item], "applied", actor, "Applied to the working tree after isolated validation",
+               {"applied_files": sorted(plan), "applied_at": _now()}, binding=False)
+    return sorted(plan)

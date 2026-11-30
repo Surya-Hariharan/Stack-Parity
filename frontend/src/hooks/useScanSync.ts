@@ -1,6 +1,6 @@
 import { writeHeaders } from "../api";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ScanListItem, ScanResult } from "../types";
+import type { RemediationAction, RemediationOptions, ScanListItem, ScanResult } from "../types";
 
 export function useScanSync() {
   const [scans, setScans] = useState<ScanListItem[]>([]);
@@ -93,12 +93,14 @@ export function useScanSync() {
   );
 
   const runRemediation = useCallback(
-    async (action: "validate" | "publish", runTests: boolean): Promise<{ ok: boolean; data: Record<string, unknown> }> => {
+    async (action: RemediationAction, options: RemediationOptions): Promise<{ ok: boolean; data: Record<string, unknown> }> => {
       if (!activeId) return { ok: false, data: { error: "No scan is selected." } };
+      // publish and apply each carry their own explicit confirmation; the server rejects them without it
+      const confirm = action === "publish" ? { confirm: "publish" } : action === "apply" ? { confirm: "apply" } : {};
       const res = await fetch(`/api/scans/${encodeURIComponent(activeId)}/remediation-actions/${action}`, {
         method: "POST",
         headers: writeHeaders(),
-        body: JSON.stringify({ run_tests: runTests, ...(action === "publish" ? { confirm: "publish" } : {}) }),
+        body: JSON.stringify({ ...options, ...confirm }),
       });
       const data = await res.json().catch(() => ({ error: `Request failed (${res.status})` }));
       await loadScan(activeId);

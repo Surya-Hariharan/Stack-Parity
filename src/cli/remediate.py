@@ -8,7 +8,6 @@ from __future__ import annotations
 import getpass
 import os
 import re
-import shutil
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -22,22 +21,22 @@ from rich.prompt import Prompt
 from rich.syntax import Syntax
 from rich.table import Table
 
+from cli.term import visible
 from remediation import lifecycle
 from remediation.lifecycle import Candidate, LifecycleError
 
 SEV_STYLE = {"CRITICAL": "bold red", "HIGH": "red", "MEDIUM": "yellow", "LOW": "cyan"}
 STATE_STYLE = {"approved": "green", "rejected": "red", "skipped": "dim", "pending_review": "yellow", "proposed": "white",
                "validation_passed": "green", "validation_failed": "red", "applied_in_isolation": "cyan", "ready_for_pr": "green",
-               "pr_created": "bold green"}
+               "pr_created": "bold green", "applied": "bold green"}
 PAGE_LINES = 60
 
 
-_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
-
-
 def safe(value) -> str:
-    """Repository content is untrusted: never let it inject Rich markup or terminal control sequences (ESC, CSI, OSC...)."""
-    return escape(_CONTROL.sub("", str(value if value is not None else "")))
+    """Repository content is untrusted: never let it inject Rich markup or terminal control sequences (ESC, CSI, OSC...).
+
+    Control and bidi-override characters are shown as visible markers (see ``cli.term``), not silently removed."""
+    return escape(visible(value))
 
 
 def actor() -> str:
@@ -64,7 +63,16 @@ def confirm(console: Console, question: str, interactive: bool, yes: bool) -> bo
     if not interactive:
         console.print(f"[yellow]{question} not authorized: this is a non-interactive session (pass --yes to authorize).[/yellow]")
         return False
-    return Prompt.ask(f"{question} [y/N]", choices=["y", "n"], default="n", show_choices=False, console=console) == "y"
+    return ask_yes(console, question)
+
+
+def ask_yes(console: Console, question: str) -> bool:
+    """y/N prompt. End of input (Ctrl+D / Ctrl+Z, closed stdin) is a 'no', never a 'yes'."""
+    try:
+        return Prompt.ask(f"{safe(question)} \\[y/N]", choices=["y", "n"], default="n", show_choices=False, console=console) == "y"
+    except EOFError:
+        console.print("\n[yellow]No answer (end of input): declined.[/yellow]")
+        return False
 
 
 # ---------------------------------------------------------------------------------------------------------------- rendering
@@ -99,11 +107,12 @@ def show_diff(console: Console, diff: str, full: bool = False) -> None:
         console.print("[dim]No automatic change: this is a manual recommendation.[/dim]")
         return
     lines = diff.splitlines()
+    diff = visible(diff)  # a reviewer must see escape or bidi characters a change carries, and they must not act on the terminal
     if full and len(lines) > PAGE_LINES and console.is_terminal:
         with console.pager(styles=False):
             console.print(diff, markup=False, highlight=False)
         return
-    shown = diff if full or len(lines) <= PAGE_LINES else "\n".join(lines[:PAGE_LINES]) + f"\n... {len(lines) - PAGE_LINES} more line(s): press d for the full diff"
+    shown = diff if full or len(lines) <= PAGE_LINES else "\n".join(diff.splitlines()[:PAGE_LINES]) + f"\n... {len(lines) - PAGE_LINES} more line(s): press d for the full diff"
     console.print(Syntax(shown, "diff", theme="ansi_dark", word_wrap=True, background_color="default"))
 
 
@@ -141,7 +150,11 @@ def show_candidate(console: Console, cand: Candidate, st: dict, index: int, tota
                     + (f" (+{len(cand.evidence) - 1} more, press e)" if len(cand.evidence) > 1 else ""))
     head.append(f"Why: {safe(cand.rationale)}")
     if cand.compatibility:
-        head.append(f"Compatibility risk: {safe(cand.compatibility)}")
+        head.append(f"Behavioural change / compatibility risk: {safe(cand.compatibility)}")
+    if cand.applicability and not cand.manual:
+        head.append(f"Applies because: {safe(cand.applicability)}")
+    if cand.validation_requirements and not cand.manual:
+        head.append(f"Check after applying: {safe(cand.validation_requirements)}")
     validation = (st.get("detail") or {}).get("validation")
     head.append(f"Validation: {safe(validation.get('status'))} (tests {safe(validation.get('tests'))})" if validation
                 else "Validation: not run yet (runs in an isolated worktree after approval)")
@@ -173,12 +186,21 @@ def review(console: Console, db, scan: dict, only: Optional[list[str]] = None) -
         return {"approved": 0, "rejected": 0, "skipped": 0}
     tally = {"approved": 0, "rejected": 0, "skipped": 0}
     console.print(f"[bold]{len(cands)}[/bold] candidate(s). Nothing is changed in your repository during review.")
+    if not only:  # resume an interrupted session: decisions already recorded are kept and not asked again
+        states = {c.id: lifecycle.status(db, scan, c)["state"] for c in cands}
+        decided = [c for c in cands if states[c.id] not in ("proposed", "pending_review")]
+        if decided:
+            cands = [c for c in cands if states[c.id] in ("proposed", "pending_review")]
+            console.print(f"{len(decided)} already decided and kept ({', '.join(sorted({states[c.id].replace('_', ' ') for c in decided}))}); "
+                          f"reviewing the {len(cands)} undecided. Revisit one with: stackparity fix -i --id ID")
+            if not cands:
+                return tally
     i = 0
     shown = None
     while i < len(cands):
         cand = cands[i]
         st = lifecycle.status(db, scan, cand)
-        if st["state"] == "pr_created":
+        if st["state"] in lifecycle.TERMINAL:
             i += 1
             continue
         if shown != (cand.id, cand.choice):  # redraw only when the candidate (or its selected fix) changes
@@ -187,7 +209,16 @@ def review(console: Console, db, scan: dict, only: Optional[list[str]] = None) -
         options = (["s", "r", "e", "l", "x", "q"] if cand.manual else ["a", "r", "s", "d", "e", "o", "l", "g", "x", "q"])
         legend = ("[s]kip  [r]eject  [e]vidence  [l]ist  e[x]port  [q]uit" if cand.manual else
                   "[a]pprove  [r]eject  [s]kip  [d]iff  [e]vidence  [o]ther fix  [l]ist  [g]roup approve  e[x]port  [q]uit")
-        choice = Prompt.ask(legend, choices=options, show_choices=False, console=console)
+        try:
+            choice = Prompt.ask(escape(legend), choices=options, show_choices=False, console=console)  # "[a]" is not a markup tag
+        except EOFError:
+            console.print("\n[yellow]End of input: review ended. Decisions already recorded are kept; nothing else changed.[/yellow]")
+            break
+        except KeyboardInterrupt:
+            console.print("\n[yellow]Interrupted: review ended. Decisions already recorded are kept; nothing else changed. "
+                          "Run the same command to continue with the undecided candidates.[/yellow]")
+            console.print(f"Session: {tally['approved']} approved, {tally['rejected']} rejected, {tally['skipped']} skipped.")
+            raise SystemExit(130)
         try:
             if choice == "a":
                 reason = Prompt.ask("Reason (optional)", default="Reviewed the diff and evidence", console=console)
@@ -230,7 +261,7 @@ def review(console: Console, db, scan: dict, only: Optional[list[str]] = None) -
                     for c in group:
                         console.print(f"[bold]{c.id}[/bold] {c.title}")
                         show_diff(console, c.diff)
-                    if Prompt.ask(f"Approve exactly these {len(group)} change(s)? [y/N]", choices=["y", "n"], default="n", show_choices=False, console=console) == "y":
+                    if ask_yes(console, f"Approve exactly these {len(group)} change(s)?"):
                         for c in group:
                             lifecycle.decide(db, scan, c, "approved", actor(), "Approved as part of a reviewed group")
                             tally["approved"] += 1
@@ -242,7 +273,15 @@ def review(console: Console, db, scan: dict, only: Optional[list[str]] = None) -
                 break
         except LifecycleError as exc:
             console.print(f"[red]{safe(exc)}[/red]")
-            cands = load()
+            fresh = {c.id: c for c in load()}
+            cands = [fresh[c.id] for c in cands if c.id in fresh]
+        except EOFError:
+            console.print("\n[yellow]End of input: this candidate was not decided. Decisions already recorded are kept.[/yellow]")
+            break
+        except KeyboardInterrupt:
+            console.print("\n[yellow]Interrupted: this candidate was not decided. Decisions already recorded are kept.[/yellow]")
+            console.print(f"Session: {tally['approved']} approved, {tally['rejected']} rejected, {tally['skipped']} skipped.")
+            raise SystemExit(130)
     console.print(f"Session: {tally['approved']} approved, {tally['rejected']} rejected, {tally['skipped']} skipped.")
     return tally
 
@@ -269,26 +308,78 @@ def export_patch(console: Console, db, scan: dict, out: Path, run=None) -> Optio
     return out
 
 
-def apply_to_working_tree(console: Console, scan: dict, files: dict[str, str], originals: dict[str, str]) -> bool:
-    """Write the validated contents into the user's checkout, only if every affected file is still exactly as reviewed."""
-    root = lifecycle.repo_root_of(scan)
-    for rel, text in originals.items():
-        if lifecycle.read_file(root, rel) != text:
-            console.print(f"[red]{rel} changed since the review; nothing was written. Rescan and review again.[/red]")
-            return False
-    for rel, text in files.items():
-        lifecycle.safe_target(root, rel).write_bytes(text.encode("utf-8"))
-    console.print(f"[green]Applied the approved changes to {len(files)} file(s) in {root}.[/green] They are uncommitted; review with git diff.")
+def network_policy(console: Console, scan: dict, operations: list[str], purpose: str, *, online: bool, interactive: bool):
+    """The execution policy for a remediation step: the scan's own, plus network access the user explicitly authorizes.
+
+    An offline scan stays offline unless --online was passed or the user agrees at the prompt (``--yes`` does not count:
+    switching from offline to online is its own decision)."""
+    from core import netpolicy
+    pol = netpolicy.for_scan(scan)
+    if not pol.offline:
+        return pol
+    if online:
+        console.print(f"[yellow]This scan ran offline. Network access authorized by --online for: {', '.join(operations)}.[/yellow]")
+        return pol.authorize(operations, actor())
+    if interactive and ask_yes(console, f"This scan ran offline. {purpose} needs network access ({', '.join(operations)}). Allow it for this command"):
+        return pol.authorize(operations, actor())
+    console.print(f"[dim]Staying offline ({safe(pol.origin)}). Steps that need the network are reported as unavailable, not as passed. "
+                  "Pass --online to allow them.[/dim]")
+    return pol
+
+
+def lockfile_review(console: Console, run, interactive: bool, yes: bool, allow_stale: bool) -> tuple[bool, bool]:
+    """Show lockfile changes that were not part of the reviewed diff and ask for them separately.
+
+    Returns (include_generated, allow_inconsistent). Nothing is assumed: each needs its own yes."""
+    include = allow = False
+    if run.generated:
+        console.print(f"[bold]Validation regenerated {len(run.generated)} lockfile(s) that were not in the diff you reviewed:[/bold]")
+        from remediation.patchers import unified_diff
+        for rel in sorted(run.generated):
+            d = unified_diff(rel, run.generated_originals.get(rel, ""), run.generated[rel])
+            console.print(f"  {safe(rel)}: {sum(1 for line in d.splitlines() if line[:1] in '+-' and line[:3] not in ('+++', '---'))} changed line(s)")
+        if interactive and ask_yes(console, "Show the lockfile diff"):
+            show_diff(console, "".join(unified_diff(r, run.generated_originals.get(r, ""), run.generated[r]) for r in sorted(run.generated)))
+        include = confirm(console, "Include the regenerated lockfile(s)", interactive, yes)
+    if not run.lock_consistent:
+        stale = [e for e in run.lockfiles if not (e["status"] == "regenerated" and e["consistent"])]
+        for e in stale:
+            console.print(f"[yellow]{safe(e['lockfile'])} will not match the changed manifest ({safe(e['status'])}): {safe(e['detail'])}[/yellow]")
+            console.print(f"  To fix it afterwards: {safe(e['command'])}", markup=False)
+        allow = allow_stale or (interactive and ask_yes(console, "Continue with a lockfile that does not match its manifest"))
+        if not allow and not interactive:
+            console.print("Declined: pass --allow-stale-lockfile to accept this, or --lockfiles to regenerate it.", markup=False)
+    return include, allow
+
+
+def apply_to_working_tree(console: Console, db, scan: dict, run, files: dict[str, str], originals: dict[str, str], *,
+                          interactive: bool, yes: bool, allow_stale: bool = False) -> bool:
+    """Write the validated contents into the user's checkout through the lifecycle service (which re-checks everything)."""
+    include, allow = lockfile_review(console, run, interactive, yes, allow_stale)
+    if (run.generated and not include) or (not run.lock_consistent and not allow):
+        console.print("[yellow]Nothing was written.[/yellow]")
+        return False
+    if not confirm(console, f"Write {len(files) + (len(run.generated) if include else 0)} validated file change(s) into your checkout", interactive, yes):
+        return False
+    try:
+        written = lifecycle.apply_to_working_tree(db, scan, run, files, originals, actor(), include_generated=include, allow_inconsistent_lockfile=allow)
+    except LifecycleError as exc:
+        console.print(f"[red]{safe(exc)}[/red]")
+        return False
+    console.print(f"[green]Applied {len(written)} file(s) in {safe(lifecycle.repo_root_of(scan))}: {safe(', '.join(written))}.[/green] "
+                  "They are uncommitted; review with git diff, undo with git restore.")
     return True
 
 
-def execute(console: Console, db, scan: dict, *, run_tests: bool, lockfiles: bool, publish: Optional[Callable] = None, base: Optional[str] = None):
+def execute(console: Console, db, scan: dict, *, run_tests: bool, lockfiles: bool, publish: Optional[Callable] = None, base: Optional[str] = None,
+            policy=None, allow_build_code: bool = False):
     """Validate the approved changes in an isolated worktree (shared service) and print the actual results."""
     approved = lifecycle.approved(db, scan)
     if approved:
         console.print(f"Validating {len(approved)} approved change(s) in an isolated Git worktree: {', '.join(c.id for c in approved)}")
     with console.status("Applying in a temporary worktree, checking compatibility and rescanning...") if console.is_terminal and publish is None else _null():
-        run, files, error = lifecycle.validate_approved(db, scan, actor(), run_tests=run_tests, lockfiles=lockfiles, publish=publish, base=base)
+        run, files, error = lifecycle.validate_approved(db, scan, actor(), run_tests=run_tests, lockfiles=lockfiles, publish=publish, base=base,
+                                                        policy=policy, allow_build_code=allow_build_code)
     if error:
         console.print(f"[yellow]{safe(error)}[/yellow]")
         if "approve" in error:
@@ -317,7 +408,11 @@ def show_run(console: Console, run) -> None:
     if r.get("error"):
         lines.append(f"Rescan error: {safe(r['error'])}")
     for e in run.lockfiles:
-        lines.append(f"Lockfile {safe(', '.join(e['lockfiles']))}: {safe(e['status'].replace('_', ' '))}")
+        lines.append(f"Lockfile {safe(e['lockfile'])} ({safe(e['adapter'])}): {safe(e['status'])}"
+                     + ("; verified consistent" if e.get("consistent") else "; NOT consistent with the manifest") + f" - {safe(e['detail'][:200])}")
+    pol = run.policy or {}
+    if pol.get("mode") == "offline":
+        lines.append(f"Network: offline ({safe(pol.get('origin'))})" + (f"; authorized: {safe(', '.join(pol['authorized']))}" if pol.get("authorized") else ""))
     for w in run.compat_warnings[:8]:
         lines.append(f"Compatibility: {safe(w)}")
     lines.append(f"Validation status: [{color}]{run.validation_status}[/{color}]"
@@ -331,7 +426,8 @@ def show_run(console: Console, run) -> None:
 
 
 # ---------------------------------------------------------------------------------------------------------------- git / PR
-def git_context(root: Path) -> dict:
+def git_context(root: Path, check_auth: bool = True) -> dict:
+    """Branch, origin, provider and GitHub CLI state. ``check_auth=False`` (offline policy) skips the network call to GitHub."""
     from core.git_manager import run_git
     from remediation.worktree_pr import gh_executable
     gh = gh_executable()
@@ -347,6 +443,8 @@ def git_context(root: Path) -> dict:
         ctx["problems"].append("Pull requests can only be opened automatically on GitHub; other providers get a patch export.")
     if not ctx["gh"]:
         ctx["problems"].append("GitHub CLI (gh) is not installed: https://cli.github.com")
+    elif ctx["provider"] == "github" and not check_auth:
+        ctx["problems"].append("GitHub authentication was not checked: the execution policy is offline (pass --online to publish).")
     elif ctx["provider"] == "github":
         p = subprocess.run([gh, "auth", "status", "--hostname", "github.com"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, shell=False)
         ctx["gh_auth"] = p.returncode == 0
@@ -360,4 +458,4 @@ def preview_publish(console: Console, run, ctx: dict, base: Optional[str]) -> No
     console.print(Panel(safe(f"Branch: {run.branch}\nCommit: {(run.commit_sha or '')[:12]}  {run.commit_message.splitlines()[0]}\n"
                              f"Remote: {ctx.get('remote')}\nBase: {base or 'repository default'}\nTitle: {run.pr_title}"),
                         title="Pull request preview", border_style="magenta"))
-    console.print(body, markup=False, highlight=False)
+    console.print(visible(body), markup=False, highlight=False)

@@ -239,9 +239,21 @@ def applied_record(root: Path | str, rem: dict) -> Optional[dict]:
     return None
 
 
+def _trial_area() -> Path:
+    return (Path(os.environ.get("STACKPARITY_HOME") or os.environ.get("SC_GUARDIAN_HOME") or (Path.home() / ".stackparity")) / "local-changes").resolve()
+
+
 def apply_in_place(root: Path | str, rem: dict, repo: dict | None = None) -> dict[str, Any]:
-    """Edit the project's files for ``rem``. Returns {status: success|error, files, lock, backup_dir, ...}."""
+    """Edit the files of a StackParity trial clone for ``rem``. Returns {status: success|error, files, lock, backup_dir, ...}.
+
+    Only clones inside StackParity's own trial area are accepted. A user's repository is changed exclusively through
+    ``remediation.lifecycle`` (approval bound to the scan, revision and patch), never through this function.
+    """
     root = Path(root).resolve()
+    area = _trial_area()
+    if root != area and area not in root.parents:
+        return {"status": "error", "error": f"Refusing to edit {root}: direct edits are limited to StackParity trial clones in {area}. "
+                                            "Apply approved changes with 'stackparity fix --apply --to-working-tree'."}
     diff = (rem.get("patch") or {}).get("diff")
     if not diff:
         return {"status": "error", "error": f"Proposal '{rem.get('id')}' ({rem.get('action', 'remediation')}) has no automated patch; follow the rationale for a manual change."}
@@ -295,22 +307,3 @@ def _guess_eco(path: str) -> str:
     base = path.rsplit("/", 1)[-1]
     return {"package.json": "npm", "pyproject.toml": "PyPI", "pom.xml": "Maven", "go.mod": "Go", "Cargo.toml": "crates.io", "composer.json": "Packagist"}.get(
         base, "PyPI" if base.startswith("requirements") else "")
-
-
-def undo_in_place(root: Path | str, rem: dict) -> dict[str, Any]:
-    """Restore the backed-up files of a previously applied proposal."""
-    root = Path(root).resolve()
-    rec = applied_record(root, rem)
-    if not rec:
-        return {"status": "error", "error": "No applied change recorded for this proposal."}
-    restored = []
-    try:
-        for rel, src in (rec.get("backups") or {}).items():
-            dest = _safe(root, rel)
-            shutil.copy2(src, dest)
-            restored.append(rel)
-        _state_file(root, rem).unlink(missing_ok=True)
-        _legacy_file(root, rem).unlink(missing_ok=True)
-    except (ApplyError, OSError) as e:
-        return {"status": "error", "error": f"Undo failed: {e}", "restored": restored}
-    return {"status": "success", "restored": restored}

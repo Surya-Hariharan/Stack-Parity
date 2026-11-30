@@ -16,10 +16,14 @@ _ALLOW = {
 }
 
 
-def scrubbed_env(extra: dict[str, str] | None = None) -> dict[str, str]:
-    """Allow-listed copy of the environment (case-insensitive on Windows) plus ``extra``."""
+def scrubbed_env(extra: dict[str, str] | None = None, operation: str = "package_manager") -> dict[str, str]:
+    """Allow-listed copy of the environment (case-insensitive on Windows) plus ``extra``.
+
+    Telemetry and self-update checks are always switched off. When the active execution policy does not allow ``operation``,
+    every supported package manager's offline switch is set as well (see ``core.netpolicy``)."""
+    from core import netpolicy
     allow = {k.upper() for k in _ALLOW}
-    env = {k: v for k, v in os.environ.items() if k.upper() in allow}
+    env = netpolicy.subprocess_env({k: v for k, v in os.environ.items() if k.upper() in allow}, operation=operation)
     env.update(extra or {})
     return env
 

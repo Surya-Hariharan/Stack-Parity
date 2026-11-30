@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "stackparity"
-version = "0.1.0"
-description = "CLI-first, local-first software supply-chain security platform with automated remediation and optional localhost dashboard."
+dynamic = ["version"]
+description = "CLI-first, local-first software supply-chain security platform with reviewed remediation and an optional localhost dashboard."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
@@ -72,6 +72,9 @@ stackparity = "stackparity.cli:app"
 [project.urls]
 Homepage = "https://github.com/Surya-Hariharan/Stack-Parity"
 Repository = "https://github.com/Surya-Hariharan/Stack-Parity"
+
+[tool.hatch.version]
+path = "src/stackparity/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 # The engine's internal packages (config, core, graph, ...) are installed under stackparity/_engine so they never collide with

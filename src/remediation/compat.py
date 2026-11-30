@@ -120,17 +120,23 @@ def _pypi(http: HttpClient, rem: dict) -> list[dict]:
 
 def static_compat(rem: dict, root: Path | str) -> dict[str, Any]:
     """Return {status: ok|warn|fail|unknown, checks: [{name, status, detail}]} for the proposal's version change."""
+    from core import netpolicy
     root = Path(root)
     eco = rem.get("ecosystem") or (rem.get("target") or {}).get("ecosystem")
-    http = HttpClient(timeout=15, retries=2)
+    http = HttpClient(timeout=15, retries=2, operation="compatibility")
     checks: list[dict] = []
     ch = (rem.get("compatibility") or {})
     if ch.get("semver_change") == "major":
         checks.append(_c("major version change", "warn", f"{(rem.get('target') or {}).get('from')} -> {(rem.get('target') or {}).get('to')}: read the release notes; breaking changes are expected"))
     patch_path = (rem.get("patch") or {}).get("path") or ""
     mdir = (root / patch_path).parent if patch_path else root
+    pol = netpolicy.current()
     try:
-        if eco == "npm":
+        if eco in ("npm", "PyPI") and not pol.allows("compatibility"):
+            # never reported as passing: the registry metadata was not consulted
+            checks.append(_c("registry metadata", "unverified",
+                             f"not queried: the execution policy is offline ({pol.origin}); deprecated/yanked/engine/peer checks did not run"))
+        elif eco == "npm":
             checks += _npm(http, rem, root, mdir)
         elif eco == "PyPI":
             checks += _pypi(http, rem)
@@ -143,5 +149,8 @@ def static_compat(rem: dict, root: Path | str) -> dict[str, Any]:
         checks.append(_c("application usage", "warn" if (imp.get("reachability_preservation_score") or 100) < 100 else "ok",
                          f"{len(imp['app_files_affected'])} application file(s) import this package; {imp.get('impact_summary', '')}".strip()))
     statuses = {c["status"] for c in checks}
-    status = "fail" if "fail" in statuses else "warn" if "warn" in statuses else "ok" if statuses == {"ok"} or ("ok" in statuses and statuses <= {"ok", "unknown"}) else "unknown"
+    if "unverified" in statuses:
+        status = "fail" if "fail" in statuses else "unverified"
+    else:
+        status = "fail" if "fail" in statuses else "warn" if "warn" in statuses else "ok" if statuses == {"ok"} or ("ok" in statuses and statuses <= {"ok", "unknown"}) else "unknown"
     return {"status": status, "checks": checks}

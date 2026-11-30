@@ -61,8 +61,10 @@ for _stream in (sys.stdout, sys.stderr):
     if hasattr(_stream, "reconfigure") and not _stream.isatty():
         _stream.reconfigure(encoding="utf-8", errors="replace")
 
-console = Console(stderr=False)
-err_console = Console(stderr=True)
+# Repository content, package metadata and tool output are printed throughout; SafeConsole keeps their control characters
+# (escape sequences, bidi overrides) visible and inert on every code path (see cli/term.py).
+console = SafeConsole(stderr=False)
+err_console = SafeConsole(stderr=True)
 
 
 def _load_scan(db: Database, which: str = "latest") -> dict:
@@ -121,11 +123,12 @@ def _wait_ready(url: str, proc: subprocess.Popen, timeout: float = 45.0) -> bool
     import time
     import urllib.request
     deadline = time.monotonic() + timeout
+    direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # loopback probe: never through a configured proxy
     while time.monotonic() < deadline:
         if proc.poll() is not None:
             return False
         try:
-            with urllib.request.urlopen(url, timeout=2) as resp:  # noqa: S310 - loopback health check
+            with direct.open(url, timeout=2) as resp:  # noqa: S310 - loopback health check
                 if resp.status == 200:
                     return True
         except OSError:
@@ -166,7 +169,7 @@ def _launch_dashboard(scan_id: Optional[str] = None, port: Optional[int] = None,
     token = secrets.token_urlsafe(24)
     import stackparity
     pkg_parent = str(Path(stackparity.__file__).resolve().parent.parent)
-    env = {**os.environ, "STACKPARITY_DASHBOARD_TOKEN": token,
+    env = {**os.environ, "STACKPARITY_DASHBOARD_TOKEN": token, "STACKPARITY_PARENT_PID": str(os.getpid()),
            "PYTHONPATH": os.pathsep.join(p for p in (pkg_parent, os.environ.get("PYTHONPATH")) if p)}
     if legacy:
         import stackparity.dashboard_app as dash_mod
@@ -202,8 +205,10 @@ def _launch_dashboard(scan_id: Optional[str] = None, port: Optional[int] = None,
     except KeyboardInterrupt:
         err_console.print("Stopping the dashboard ...")
         _stop(proc)
-        err_console.print("Dashboard stopped.")
+        err_console.print(f"Dashboard stopped; port {port} released." if _port_free(port) else "Dashboard stopped.")
         raise typer.Exit(code=0)
+    finally:
+        _stop(proc)  # whatever ends this function, the server process does not outlive it
     raise typer.Exit(code=code)
 
 
@@ -450,8 +455,11 @@ def fix(
     proposal_id: list[str] = typer.Option([], "--id", help="Limit the view or review to these candidate IDs."),
     export: Optional[Path] = typer.Option(None, "--export", help="Write the approved changes as a patch file."),
     run_tests: bool = typer.Option(False, "--run-tests", help="With --apply: run the project's tests in a network-isolated container (Docker)."),
-    lockfiles: bool = typer.Option(False, "--lockfiles", help="With --apply: regenerate npm lockfiles (npm --package-lock-only --ignore-scripts)."),
+    lockfiles: bool = typer.Option(False, "--lockfiles", help="With --apply: regenerate and verify lockfiles (npm, pnpm, uv) without running package scripts."),
     to_working_tree: bool = typer.Option(False, "--to-working-tree", help="With --apply: write validated changes into your checkout (asks first)."),
+    online: bool = typer.Option(False, "--online", help="Allow network access for this step after an --offline scan (registry metadata, lockfiles, test dependencies)."),
+    allow_stale_lockfile: bool = typer.Option(False, "--allow-stale-lockfile", help="Accept writing a manifest whose lockfile could not be regenerated."),
+    allow_build_code: bool = typer.Option(False, "--allow-build-code", help="Let Poetry/Pipenv build source distributions while locking (runs package code)."),
     yes: bool = typer.Option(False, "--yes", "-y", help="Answer yes to the confirmation prompts of this command."),
     non_interactive: bool = typer.Option(False, "--non-interactive", help="Never prompt; anything needing consent is declined unless --yes."),
     json_out: bool = typer.Option(False, "--json", help="Print candidates and states as JSON."),
@@ -519,8 +527,8 @@ def fix(
         raise typer.Exit(code=0)
 
     if apply:
-        publish_none = None
-        run, files = ui.execute(console, db, res, run_tests=run_tests, lockfiles=lockfiles, publish=publish_none)
+        policy = ui.network_policy(console, res, ["compatibility", "package_manager"], "Validation", online=online, interactive=interactive)
+        run, files = ui.execute(console, db, res, run_tests=run_tests, lockfiles=lockfiles, policy=policy, allow_build_code=allow_build_code)
         if run is None:
             raise typer.Exit(code=1 if lifecycle.repo_root_of(res) else 2)
         if run.error or run.validation_status == "failed":
@@ -528,9 +536,8 @@ def fix(
         if export:
             ui.export_patch(console, db, res, export, run)
         if to_working_tree:
-            if ui.confirm(console, f"Write the {len(files[0])} validated file change(s) into your checkout", interactive, yes):
-                if not ui.apply_to_working_tree(console, res, *files):
-                    raise typer.Exit(code=1)
+            if not ui.apply_to_working_tree(console, db, res, run, *files, interactive=interactive, yes=yes, allow_stale=allow_stale_lockfile):
+                raise typer.Exit(code=1)
         else:
             console.print("Your checkout was not modified. Next: stackparity pr (open a pull request), "
                           "stackparity fix --apply --to-working-tree, or --export PATH.")
@@ -564,7 +571,10 @@ def pr(
     scan_id: str = typer.Argument("latest", help="Persisted scan ID (default: latest scan of this repository)."),
     base: Optional[str] = typer.Option(None, "--base", help="Base branch for the pull request (default: the repository default)."),
     run_tests: bool = typer.Option(False, "--run-tests", help="Run the project's tests in a network-isolated container (Docker)."),
-    lockfiles: bool = typer.Option(False, "--lockfiles", help="Regenerate npm lockfiles without running scripts."),
+    lockfiles: bool = typer.Option(False, "--lockfiles", help="Regenerate and verify lockfiles (npm, pnpm, uv) without running package scripts."),
+    online: bool = typer.Option(False, "--online", help="Allow network access after an --offline scan (needed to push and open the PR)."),
+    allow_stale_lockfile: bool = typer.Option(False, "--allow-stale-lockfile", help="Publish even though a lockfile could not be regenerated."),
+    allow_build_code: bool = typer.Option(False, "--allow-build-code", help="Let Poetry/Pipenv build source distributions while locking (runs package code)."),
     yes: bool = typer.Option(False, "--yes", "-y", help="Authorize pushing the branch and opening the pull request without a prompt."),
     non_interactive: bool = typer.Option(False, "--non-interactive", help="Never prompt; publishing is declined unless --yes."),
 ) -> None:
@@ -586,16 +596,26 @@ def pr(
     if not lifecycle.approved(db, res):
         console.print("No approved changes. Review them with 'stackparity fix --interactive' (or approve with 'stackparity fix --approve ID').")
         raise typer.Exit(code=1)
-    ctx = ui.git_context(root)
+    policy = ui.network_policy(console, res, ["git_remote", "pr_publish", "compatibility", "package_manager"], "Publishing a pull request",
+                               online=online, interactive=interactive)
+    ctx = ui.git_context(root, check_auth=policy.allows("pr_publish"))
     console.print(f"Repository {root}  branch {ctx['branch']}  remote {ctx['remote'] or 'none'}  provider {ctx['provider'] or 'unknown'}  "
                   f"GitHub CLI {'authenticated' if ctx['gh_auth'] else ('installed' if ctx['gh'] else 'not installed')}", markup=False)
-    can_publish = ctx["provider"] == "github" and ctx["gh_auth"]
+    can_publish = ctx["provider"] == "github" and ctx["gh_auth"] and policy.allows("git_remote")
 
     def publish(run) -> bool:
         ui.preview_publish(console, run, ctx, base)
+        if not run.lock_consistent:
+            _, allowed = ui.lockfile_review(console, run, interactive, yes, allow_stale_lockfile)
+            if not allowed:
+                return False
+        if run.generated:
+            console.print(f"The commit includes {len(run.generated)} regenerated lockfile(s): {', '.join(sorted(run.generated))} (shown in the final diff above).",
+                          markup=False)
         return ui.confirm(console, f"Push branch {run.branch} to origin and open a pull request", interactive, yes)
 
-    run, _ = ui.execute(console, db, res, run_tests=run_tests, lockfiles=lockfiles, publish=publish if can_publish else None, base=base)
+    run, _ = ui.execute(console, db, res, run_tests=run_tests, lockfiles=lockfiles, publish=publish if can_publish else None, base=base,
+                        policy=policy, allow_build_code=allow_build_code)
     if run is None:
         raise typer.Exit(code=2)
     if not can_publish or not run.published:
@@ -612,7 +632,10 @@ def pr(
                           f"To publish manually: git switch -c {run.branch} && git apply \"{out}\" && git add -A && git commit -m \"{run.pr_title}\" "
                           f"&& git push -u origin {run.branch} && gh pr create --body-file \"{out.with_suffix('.md')}\"", markup=False, soft_wrap=True)
         raise typer.Exit(code=1 if run.error or run.validation_status == "failed" else 0)
-    console.print(f"[bold green]Pull request created:[/bold green] {run.pr_url}")
+    if run.reused_pr:
+        console.print(f"[bold green]A pull request for exactly these changes is already open:[/bold green] {run.pr_url}  (nothing was pushed again)")
+    else:
+        console.print(f"[bold green]Pull request created:[/bold green] {run.pr_url}")
     console.print("It was not merged. Review and merge it on GitHub when you are satisfied.")
     if run.error:
         err_console.print(run.error, markup=False)
@@ -852,13 +875,17 @@ def run_workflow(
         console.print("No approved changes; nothing will be applied.")
     else:
         console.rule("[bold]4/5 Isolated validation[/bold]")
-        run, files = ui.execute(console, db, res, run_tests=run_tests, lockfiles=lockfiles)
+        policy = ui.network_policy(console, res, ["compatibility", "package_manager"], "Validation", online=False, interactive=interactive)
+        run, files = ui.execute(console, db, res, run_tests=run_tests, lockfiles=lockfiles, policy=policy)
         if run is not None and not run.error and run.validation_status != "failed":
             console.rule("[bold]5/5 Deliver[/bold]")
-            action = typer.prompt("Deliver the validated changes: [w] write to working tree, [p] open a pull request, [e] export patch, [n] nothing",
-                                  default="n").strip().lower()[:1]
-            if action == "w" and ui.confirm(console, f"Write {len(files[0])} file change(s) into your checkout", interactive, False):
-                ui.apply_to_working_tree(console, res, *files)
+            try:
+                action = typer.prompt("Deliver the validated changes: [w] write to working tree, [p] open a pull request, [e] export patch, [n] nothing",
+                                      default="n").strip().lower()[:1]
+            except (EOFError, typer.Abort):
+                action = "n"
+            if action == "w":
+                ui.apply_to_working_tree(console, db, res, run, *files, interactive=interactive, yes=False)
             elif action == "p":
                 _guided_pr(res, run_tests, lockfiles)
             elif action == "e":
@@ -869,7 +896,8 @@ def run_workflow(
 
 def _guided_pr(res: dict, run_tests: bool, lockfiles: bool) -> None:
     try:
-        pr(scan_id=res["repo"]["scan_id"], base=None, run_tests=run_tests, lockfiles=lockfiles, yes=False, non_interactive=False)
+        pr(scan_id=res["repo"]["scan_id"], base=None, run_tests=run_tests, lockfiles=lockfiles, online=False, allow_stale_lockfile=False,
+           allow_build_code=False, yes=False, non_interactive=False)
     except typer.Exit:
         pass
 

@@ -1,16 +1,18 @@
-"""Remediation: ranked, validated proposals with a human approval gate and an audit trail."""
+"""Remediation (legacy dashboard): ranked proposals, evidence, clone-only validation previews and the audit trail.
+
+This page is read-only for the user's repository. Review decisions, application to the working tree, branches and pull
+requests go through the shared remediation lifecycle (``remediation.lifecycle``): ``stackparity fix -i``, ``stackparity fix
+--apply``, ``stackparity pr`` or the localhost dashboard. The former Accept & Apply, Accept & Create PR, Commit & Create PR
+Branch, Undo and approval-form actions were removed because they bypassed that lifecycle's binding of each approval to the
+scan, repository revision and exact patch.
+"""
 from __future__ import annotations
 
 import streamlit as st
 
 from config.settings import get_settings
-from remediation.apply_local import applied_record, undo_in_place
-from remediation.local_trial import accept_validated, discard_trial, latest_trial, run_trial, tests_possible
-from remediation.delivery import (
-    can_dispatch_gh_cli,
-    commit_and_create_pr_branch,
-    get_remediation_severity_tier,
-)
+from remediation.apply_local import applied_record
+from remediation.local_trial import discard_trial, latest_trial, run_trial, tests_possible
 from remediation.export import patch_text, pr_markdown
 from reporting.counts import remediation_totals
 from remediation.pr_template_engine import find_pr_template, render_pull_request
@@ -50,29 +52,50 @@ def _local_progress(items: list[dict], root: str, vulns: list[dict], approvals: 
     return {"states": states, "fixed": len(fixed), "remaining": remaining}
 
 
+LIFECYCLE_HINT = ("Decisions and changes go through the shared remediation lifecycle: review the exact diff and approve it with "
+                  "`stackparity fix -i` (or in the localhost dashboard, `stackparity dashboard`), validate with `stackparity fix --apply`, then "
+                  "`stackparity fix --apply --to-working-tree` or `stackparity pr`.")
+
+
+def _lifecycle_panel(i: dict, result: dict) -> None:
+    """Authoritative state of this proposal in the shared lifecycle (read-only here)."""
+    try:
+        from remediation import lifecycle
+        db = Database(get_settings().db_path)
+        lifecycle.ensure_schema(db)
+        row = next((c for c in lifecycle.overview(db, result) if c["id"] == i["id"]), None)
+    except Exception as e:  # noqa: BLE001
+        st.caption(f"Lifecycle state unavailable: {e}")
+        row = None
+    if row:
+        s = row["status"]
+        st.info(f"**Lifecycle state: {s['state'].replace('_', ' ')}**" + (f" by {s['actor']} ({s['updated_at']})" if s.get("actor") else "")
+                + (f"  \n{s['reason']}" if s.get("reason") else ""), icon=":material/verified_user:")
+    st.caption(LIFECYCLE_HINT)
+
+
 def _local_actions(i: dict, repo: dict, mem, ap, root: str, result: dict) -> None:
-    """Local-folder flow: Resolve (clone, apply, rescan, compatibility, tests) -> Accept & Apply or Ignore -> Undo."""
+    """Local-folder flow, read-only: earlier applications, then a Resolve preview on a clone. Applying is done via the lifecycle."""
     rec = applied_record(root, i)
     if rec:
         lock = rec.get("lock") or {}
-        st.success(f"**Applied to your project** at {rec['applied_at']}: " + ", ".join(f"`{f}`" for f in rec["files"]) + (" (the exact files that passed validation)" if rec.get("validated") else ""), icon=":material/check_circle:")
-        if rec.get("fixed"):
-            st.caption(f"Fixes {len(rec['fixed'])} finding(s) once the project is rescanned.")
-        if lock.get("status") in ("tool_missing", "failed"):
-            st.warning(f"Lockfile not refreshed: {lock['note']}. Until it is, a rescan can still report this vulnerability.", icon=":material/lock:")
-        elif lock.get("note"):
+        st.success(f"**Applied to your project by an earlier StackParity version** at {rec['applied_at']}: " + ", ".join(f"`{f}`" for f in rec["files"]),
+                   icon=":material/check_circle:")
+        if rec.get("backup_dir"):
+            st.caption(f"The original files were backed up to `{rec['backup_dir']}`. To revert, use `git restore` on the files listed "
+                       "(or copy the backups back) after checking nothing else changed in them.")
+        if lock.get("note"):
             st.caption(f"Lockfile: {lock['note']}.")
         return
+    _lifecycle_panel(i, result)
     if not i.get("patch"):
         st.warning("No automatic file change could be produced for this proposal; follow the rationale for a manual fix.")
         return
 
     trial = latest_trial(root, i)
-    if trial is None:  # step 1: only Resolve is offered
+    if trial is None:  # preview only: Resolve validates on a clone
         can_test, why_not = tests_possible(root, i)
-        if ap and ap["state"] == "rejected":
-            st.info(f"Ignored earlier by **{ap['actor']}**. You can still resolve it.", icon=":material/block:")
-        st.caption("**Resolve** applies this fix to a clone of your project, rescans it, checks declared compatibility and runs the project's tests. Your files are not touched. Accept and Ignore appear afterwards.")
+        st.caption("**Resolve** previews this fix on a clone of your project: it applies it there, rescans, checks declared compatibility and runs the project's tests. Your files are not touched.")
         if can_test:
             st.checkbox("Also run this project's own build/tests in the Docker sandbox", value=True, key=f"tests_ok_{i['id']}",
                         help="Isolated container: dependencies are installed with network, tests run without network.")
@@ -86,9 +109,9 @@ def _local_actions(i: dict, repo: dict, mem, ap, root: str, result: dict) -> Non
             st.rerun()
         return
 
-    ok = trial["status"] == "passed"  # step 2: results, then Accept / Ignore
+    ok = trial["status"] == "passed"  # step 2: preview results (read-only)
     if ok:
-        st.success("**Resolved on a clone: validation passed.** Accept writes these exact tested files into your project.", icon=":material/science:")
+        st.success("**Resolved on a clone: validation passed.**", icon=":material/science:")
     else:
         st.error("**Validation failed.** " + "; ".join(trial.get("reasons") or ["see the steps below"]), icon=":material/error:")
     cmp_ = trial.get("comparison")
@@ -111,45 +134,24 @@ def _local_actions(i: dict, repo: dict, mem, ap, root: str, result: dict) -> Non
                 st.code(run["log_tail"] or "(no output)", language="text")
 
     warnings = trial.get("warnings") or []
-    acked = True
     if ok and warnings:
-        st.warning("**Review before accepting**\n\n" + "\n".join(f"- {w}" for w in warnings))
-        acked = st.checkbox("I have reviewed these warnings", key=f"ack_{i['id']}")
+        st.warning("**Warnings from the preview**\n\n" + "\n".join(f"- {w}" for w in warnings))
 
-    if ap and ap["state"] == "rejected":
-        st.info(f"Ignored by **{ap['actor']}**.", icon=":material/block:")
-    c_acc, c_ign, c_re = st.columns([1.5, 1, 1])
-    if c_acc.button("Accept & Apply Changes", key=f"loc_accept_{i['id']}", type="primary", use_container_width=True, disabled=not (ok and acked),
-                    icon=":material/check_circle:",
-                    help=None if ok else "Only a proposal that passed validation on the clone can be accepted."):
-        res = accept_validated(root, i)
-        if res["status"] == "success":
-            if mem:
-                mem.set_approval(repo["url"], i["fingerprint"], "approved", "Accepted by analyst after passing clone validation", i["title"], "analyst")
-                mem.audit(repo["url"], "analyst", "remediation_applied_local", i["title"], "wrote validated " + ", ".join(res["files"]))
-            st.rerun()
-        else:
-            st.error(res["error"], icon=":material/error:")
-    if c_ign.button("Ignore", key=f"loc_ignore_{i['id']}", use_container_width=True, icon=":material/block:"):
-        if mem:
-            mem.set_approval(repo["url"], i["fingerprint"], "rejected", "Ignored by analyst (local folder scan)", i["title"], "analyst")
+    if st.button("Resolve again", key=f"reresolve_{i['id']}", icon=":material/refresh:", help="Discard this preview and run it again."):
         discard_trial(root, i)
         st.rerun()
-    if c_re.button("Resolve again", key=f"reresolve_{i['id']}", use_container_width=True, icon=":material/refresh:", help="Discard this validation and run it again from the Resolve step."):
-        discard_trial(root, i)
-        st.rerun()
+    st.caption("This was a preview on a clone; your files were not changed. " + LIFECYCLE_HINT)
 
 
 def render() -> None:
     page_header(
         "Remediation",
-        "Validated fixes. Low/Medium severity PRs are automated; High/Critical severity proposals require manual human acceptance or ignore.",
+        "Ranked proposals with evidence and clone-only validation previews. Approving and applying happen in the shared lifecycle (CLI or localhost dashboard).",
     )
     r = require_result()
     if not r:
         return
-    if r.get("repo", {}).get("source") == "local":
-        st.caption("Local folder scan: each fix is first applied to a **clone** of your project, rescanned and checked there. Only a fix that passes can be **Accepted**, which writes those exact tested files into your folder (with a backup and Undo). **Ignore** dismisses it. Nothing is committed or pushed.")
+    st.info("This legacy page is read-only for your repository. " + LIFECYCLE_HINT, icon=":material/info:")
     rem = r.get("remediation") or {}
     items = rem.get("items") or []
     if not items:
@@ -280,62 +282,12 @@ def render() -> None:
              "Fixed in": ", ".join((v.get("fixed_versions") or [])[:3]) or "-"}
             for v in sorted(covered_here, key=lambda v: sev_rank.get(v.get("severity"), 9))], height="content")
 
-    # --- SEVERITY & AUTOMATION POLICY BAR WITH ACCEPT / IGNORE ACTIONS ---
     if is_local:
         _local_actions(i, repo, mem, ap, local_root, r)
-    elif is_manual:
-        st.warning(
-            "**Human Intervention Required (High / Critical Severity)**  \n"
-            "This proposal addresses High or Critical risk findings. By policy, changes **will not** be committed or sent without explicit manual human approval. "
-            "Please **Accept** to create the PR branch or **Ignore** to dismiss.",
-            icon=":material/warning:",
-        )
-        c_acc, c_ign, _ = st.columns([1.5, 1, 1.5])
-        if c_acc.button("Accept & Create PR", key=f"quick_accept_{i['id']}", type="primary", use_container_width=True, icon=":material/check_circle:"):
-            if mem:
-                mem.set_approval(repo["url"], i["fingerprint"], "approved", "Accepted manually by analyst in Streamlit UI", i["title"], "analyst")
-            r_dir = repo.get("repo_dir") or repo.get("local_path") or repo.get("path") or "."
-            res = commit_and_create_pr_branch(r_dir, i, repo, {"state": "approved", "actor": "analyst", "reason": "Accepted manually by analyst in Streamlit UI"})
-            st.session_state[f"pr_res_{i['id']}"] = res
-            if res.get("status") == "success":
-                st.success(f"Proposal accepted. Changes committed to branch `{res.get('branch', 'remediation/...')}`.", icon=":material/check_circle:")
-            else:
-                st.error(f"Failed to create PR branch: {res.get('error')}", icon=":material/error:")
-
-        if c_ign.button("Ignore / Dismiss", key=f"quick_ignore_{i['id']}", type="secondary", use_container_width=True, icon=":material/block:"):
-            if mem:
-                mem.set_approval(repo["url"], i["fingerprint"], "rejected", "Ignored manually by analyst in Streamlit UI", i["title"], "analyst")
-            st.info(f"Proposal `{i['id']}` ignored.", icon=":material/block:")
-            st.rerun()
     else:
-        st.info(
-            "**Routine review (Low / Medium severity)**  \n"
-            "Nothing is committed until you choose to create the branch. Branches are local; nothing is pushed.",
-            icon=":material/bolt:",
-        )
-        c_auto_act, c_auto_ign, _ = st.columns([1.5, 1, 1.5])
-        if c_auto_act.button("Commit & Create PR Branch", key=f"auto_commit_{i['id']}", type="primary", use_container_width=True, icon=":material/publish:"):
-            r_dir = repo.get("repo_dir") or repo.get("local_path") or repo.get("path") or "."
-            res = commit_and_create_pr_branch(r_dir, i, repo, {"state": "approved", "actor": "analyst", "reason": "Branch requested in the dashboard"})
-            st.session_state[f"pr_res_{i['id']}"] = res
-            if res.get("status") == "success":
-                st.success(f"Changes committed to branch `{res['branch']}`. PR markdown saved to `{res.get('pr_file')}`.", icon=":material/check_circle:")
-            else:
-                st.error(f"Failed to create PR branch: {res.get('error')}", icon=":material/error:")
+        _lifecycle_panel(i, r)
 
-        if c_auto_ign.button("Ignore Proposal", key=f"auto_ignore_{i['id']}", type="secondary", use_container_width=True, icon=":material/block:"):
-            if mem:
-                mem.set_approval(repo["url"], i["fingerprint"], "rejected", "Overridden and ignored manually by analyst in Streamlit UI", i["title"], "analyst")
-            st.info(f"Proposal `{i['id']}` ignored.", icon=":material/block:")
-            st.rerun()
 
-    # Show persistent PR status if already dispatched in session
-    pr_status_disp = None if is_local else st.session_state.get(f"pr_res_{i['id']}")
-    if pr_status_disp:
-        if pr_status_disp.get("status") == "success":
-            st.success(f"Branch `{pr_status_disp['branch']}` created and committed. PR markdown file: `{pr_status_disp.get('pr_file')}`", icon=":material/check_circle:")
-        elif pr_status_disp.get("status") == "error":
-            st.error(f"Branch commit failed: {pr_status_disp.get('error')}", icon=":material/error:")
 
     if i.get("alternatives"):
         for a in i["alternatives"]:
@@ -427,96 +379,28 @@ def render() -> None:
             st.caption(f"Baseline (without the patch): {bt['baseline']['status']}")
         from sandbox.runner import docker_status
         ds = docker_status()
-        ap_ = approvals.get(i["fingerprint"])
-        if i.get("patch") and ap_ and ap_["state"] == "approved":
-            if not ds["available"]:
-                st.info("Optional sandbox validation is unavailable: " + ds["reason"])
-            else:
-                st.warning("Sandbox validation downloads dependencies and RUNS this repository's own build/test commands inside an isolated Docker container (tests run without network).")
-                ok = st.checkbox("I approve running this repository's build and tests in a Docker sandbox", key=f"sbx_ok_{i['id']}")
-                if st.button("Run sandbox validation", disabled=not ok, key=f"sbx_{i['id']}"):
-                    from sandbox.runner import validate_in_sandbox
-                    mem.audit(repo["url"], ap_["actor"], "sandbox_validation_started", i["title"], "approved by checkbox")
-                    box = st.status("Running in Docker ...", expanded=True)
-                    res_ = validate_in_sandbox(get_settings(), repo, i, progress=lambda m: box.write(m))
-                    box.update(label=f"Sandbox result: {res_['status']}", state="complete")
-                    i.setdefault("validation", {})["build_tests"] = res_
-                    try:
-                        Database(get_settings().db_path).save_scan(r)
-                    except Exception:  # noqa: BLE001
-                        pass
-                    mem.audit(repo["url"], ap_["actor"], f"sandbox_validation_{res_['status']}", i["title"], str(res_.get("reason") or res_.get("attribution") or ""))
-                    st.rerun()
+        if not ds["available"]:
+            st.caption("Container test runs are unavailable: " + ds["reason"])
         else:
-            st.caption("Sandbox validation becomes available after a proposal is approved.")
+            st.caption("To run this repository's tests in a Docker sandbox against approved changes: `stackparity fix --apply --run-tests`.")
         if i.get("evidence_id"):
             st.caption(f"Evidence `{i['evidence_id']}`")
     with t_appr:
         if ap:
-            st.success(f"{STATE[ap['state']].title()} by **{ap['actor']}** on {ap['decided_at']}: {ap['reason']}")
-        if mem is None:
-            st.stop()
-        if not is_local:  # local folders use Resolve -> Accept above instead of a manual decision form
-            with st.form(f"approve_{i['id']}", clear_on_submit=True):
-                c1, c2 = st.columns([1, 1])
-                decision = c1.radio("Decision", ["approved", "rejected", "needs_review"], format_func=lambda x: STATE[x], horizontal=True)
-                actor = c2.text_input("Your name", value="analyst")
-                reason = st.text_input("Reason (required)", value="Manual review decision recorded via Streamlit")
-                if st.form_submit_button("Record decision"):
-                    try:
-                        mem.set_approval(repo["url"], i["fingerprint"], decision, reason, i["title"], actor or "analyst")
-                        st.rerun()
-                    except ValueError as e:
-                        st.error(str(e))
-        approved = bool(ap and ap["state"] == "approved")
-        if is_local:
-            st.caption("Local folder scan: use **Accept & Apply Changes** above to edit the files in place. The patch can still be downloaded below.")
-            if patch_text(i):
-                st.download_button("Download .patch", patch_text(i), file_name=f"{i['id']}.patch", mime="text/x-diff", key=f"loc_patch_{i['id']}")
-        elif approved:
-            st.markdown("---")
-            st.markdown("### Remediation Agent Delivery")
-
-            t_info = i.get("target") or {}
-            src_name = i.get("source_package") or i.get("package") or "dep"
-            target_v = t_info.get("to") or "fix"
-            branch_default = f"remediation/fix-{src_name}-{target_v}"
-            tmpl_found = find_pr_template(repo.get("repo_dir") or repo.get("local_path") or repo.get("path") or ".")
-
-            c_info1, c_info2 = st.columns(2)
-            c_info1.markdown(f"**Target Branch:** `{branch_default}`")
-            c_info2.markdown(f"**PR Template:** `{tmpl_found[0] if tmpl_found else 'Standard Security PR Template'}`")
-
-            c_act1, c_act2 = st.columns([1, 1])
-            if c_act1.button("Commit & Create PR Branch", key=f"commit_btn_{i['id']}", type="primary", use_container_width=True, icon=":material/publish:"):
-                r_dir = repo.get("repo_dir") or repo.get("local_path") or repo.get("path") or "."
-                res = commit_and_create_pr_branch(r_dir, i, repo, ap)
-                st.session_state[f"pr_res_{i['id']}"] = res
-                if res.get("status") == "success":
-                    st.success(f"Branch `{res['branch']}` created and changes committed.", icon=":material/check_circle:")
-                    st.markdown(f"**PR markdown saved to:** `{res.get('pr_file')}`")
-                else:
-                    st.error(f"Git commit failed: {res.get('error')}", icon=":material/error:")
-
-            pr_res = st.session_state.get(f"pr_res_{i['id']}") or i.get("delivery_result")
-            if pr_res and pr_res.get("gh_cli_available"):
-                st.info("GitHub CLI (`gh`) is available on this system. To dispatch remotely:", icon=":material/terminal:")
-                st.code(f"gh pr create --title \"{pr_res['pr_title']}\" --body-file \"{pr_res['pr_file']}\"", language="bash")
-
-            with st.expander("Preview Formatted Pull Request Body"):
-                pr_t, pr_b, used_tmpl = render_pull_request(i, repo, ap, repo_dir=repo.get("repo_dir") or repo.get("local_path") or ".", impact=i.get("reachability_impact"))
-                st.caption(f"Template Conformance: {tmpl_found[0] if tmpl_found else 'Standard Enterprise Security PR Format'}")
-                st.code(pr_b, language="markdown")
-
-            st.markdown("---")
-            st.markdown("**Manual Export**")
-            e1, e2 = st.columns(2)
-            if patch_text(i):
-                e1.download_button("Download .patch", patch_text(i), file_name=f"{i['id']}.patch", mime="text/x-diff", use_container_width=True)
-            e2.download_button("Download PR description (.md)", pr_markdown(i, repo, ap), file_name=f"{i['id']}-pr.md", mime="text/markdown", use_container_width=True)
-            st.caption("Apply with `git apply <file>.patch` on a branch, review, run the tests, then open the PR yourself.")
-        else:
-            st.info("Patch and PR text can be exported only after a reviewer approves this proposal.")
+            st.caption(f"Recorded by an earlier StackParity version: {STATE[ap['state']]} by {ap['actor']} on {ap['decided_at']}: {ap['reason']}. "
+                       "Such records do not authorize any change.")
+        _lifecycle_panel(i, r)
+        tmpl_found = find_pr_template(repo.get("repo_dir") or repo.get("local_path") or repo.get("path") or ".")
+        with st.expander("Preview the pull request description"):
+            pr_t, pr_b, used_tmpl = render_pull_request(i, repo, ap or {"state": "pending", "actor": "-", "reason": "not approved"},
+                                                        repo_dir=repo.get("repo_dir") or repo.get("local_path") or ".", impact=i.get("reachability_impact"))
+            st.caption(f"Template: {tmpl_found[0] if tmpl_found else 'Standard security PR format'}")
+            st.code(pr_b, language="markdown")
+        e1, e2 = st.columns(2)
+        if patch_text(i):
+            e1.download_button("Download .patch", patch_text(i), file_name=f"{i['id']}.patch", mime="text/x-diff", use_container_width=True)
+        e2.download_button("Download PR description (.md)", pr_markdown(i, repo, ap or {}), file_name=f"{i['id']}-pr.md", mime="text/markdown",
+                           use_container_width=True)
 
     with st.expander("Audit trail"):
         try:

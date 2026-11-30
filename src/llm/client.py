@@ -92,6 +92,8 @@ class LLM:
 
     # ------------------------------------------------------------------ providers
     def _call(self, system: str, user: str, max_tokens: int, json_mode: bool) -> str:
+        from core import netpolicy
+        netpolicy.current().require("ai", self.provider)
         if self.provider == "anthropic":
             r = requests.post("https://api.anthropic.com/v1/messages", timeout=self.timeout,
                               headers={"x-api-key": self.api_key, "anthropic-version": "2023-06-01", "content-type": "application/json"},

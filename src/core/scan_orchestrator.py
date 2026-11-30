@@ -23,6 +23,7 @@ from agents.runtime import AGENT_ROLES, AGENTS, STEPS, Runtime
 from agents.specialists import ScanState
 from config.settings import Settings, get_settings
 from core import git_manager as gm
+from core import netpolicy
 from core.http import HttpClient
 from core.models import RepoInfo
 from core.repository_inspector import headline_languages
@@ -273,6 +274,9 @@ def analyze(repo_dir: Path, info: RepoInfo, options: ScanOptions, ctx: _Ctx, rt:
     st = ScanState(repo_dir=repo_dir, info=info, options=options, ctx=ctx, rules=load_rules(options.rules_path), git_history=git_history)
     st.prefix = f"{info.scan_id}-{_safe_name(info.name)}"
     st.result = {"status": "running", "repo": info.model_dump(), "from_cache": False, "limitations": [], "options_fp": options_fingerprint(options)}
+    policy = netpolicy.ExecutionPolicy(mode="offline", origin="scan --offline") if options.offline else netpolicy.ExecutionPolicy(origin="scan")
+    # persisted with the result: remediation, validation and publication of this scan inherit it
+    st.result["execution_policy"] = policy.to_dict()
     if options.offline:
         st.result["limitations"].append("Offline scan: live advisory matching and remote enrichment were skipped. CVE coverage is incomplete.")
         st.result["source_status"] = {"OSV": {"state": "offline"}}
@@ -281,4 +285,5 @@ def analyze(repo_dir: Path, info: RepoInfo, options: ScanOptions, ctx: _Ctx, rt:
     for plugin in st.result["plugins"]:
         if plugin["status"] == "error":
             st.result["limitations"].append(f"Plugin '{plugin['name']}' failed to load: {plugin['error']}")
-    return run_pipeline(st, rt, workspace)
+    with netpolicy.use(policy):
+        return run_pipeline(st, rt, workspace)

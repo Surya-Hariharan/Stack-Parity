@@ -165,6 +165,7 @@ def test_large_inventory_missing_scanners_and_offline_mode(tmp_path: Path):
         tmp_path,
         options=ScanOptions(
             url=str(tmp_path),
+            offline=True,
             use_nvd=False,
             use_kev=False,
             registry_checks=False,

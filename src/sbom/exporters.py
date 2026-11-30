@@ -13,6 +13,14 @@ from core.models import Component
 OriginKind = Literal["declared", "resolved", "installed", "inferred", "scanner_discovered"]
 
 
+def _tool_version() -> str:
+    try:
+        from stackparity import __version__
+        return __version__
+    except ImportError:
+        return "unknown"
+
+
 def stored_sbom_path(result: dict, artifacts_dir: Path) -> Path:
     """Resolve a persisted scan's generated CycloneDX file inside the configured SBOM store."""
     raw = result.get("sbom_path")
@@ -138,7 +146,7 @@ def to_spdx_json(inv: NormalizedInventory) -> dict[str, Any]:
         "documentNamespace": doc_ns,
         "creationInfo": {
             "created": inv.timestamp,
-            "creators": ["Tool: stackparity-0.1.0"],
+            "creators": [f"Tool: stackparity-{_tool_version()}"],
         },
         "packages": packages,
         "relationships": rels,

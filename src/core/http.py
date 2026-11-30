@@ -20,15 +20,20 @@ class NotFound(RuntimeError):
 
 
 class HttpClient:
-    def __init__(self, timeout: int = 25, retries: int = 3, backoff: float = 1.0, session: requests.Session | None = None, *, offline: bool = False):
+    def __init__(self, timeout: int = 25, retries: int = 3, backoff: float = 1.0, session: requests.Session | None = None, *, offline: bool = False,
+                 operation: str = "advisory"):
         self.offline = offline
+        self.operation = operation          # network-policy category of the requests this client makes
         self.timeout, self.retries, self.backoff = timeout, retries, backoff
         self.session = session or requests.Session()
         self.session.headers.update({"User-Agent": UA})
 
     def request(self, method: str, url: str, headers: dict | None = None, **kw) -> requests.Response:
+        from core import netpolicy
         if self.offline:
             raise SourceUnavailable("Network access disabled for offline scan")
+        if not netpolicy.current().allows(self.operation):
+            raise SourceUnavailable(str(netpolicy.NetworkDenied(self.operation, url.split("?")[0])))
         last: Optional[Exception] = None
         for attempt in range(self.retries + 1):
             try:

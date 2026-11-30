@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Download, Search } from "lucide-react";
 import { humanize, type ThemeTokens } from "../components/themeTokens";
-import type { RemediationCandidate, ScanResult } from "../types";
+import type { LockfileResult, RemediationAction, RemediationCandidate, RemediationOptions, ScanResult } from "../types";
 import { KpiCard } from "./OverviewPage";
 
 type Decision = "approved" | "rejected" | "skipped" | "pending_review";
@@ -19,14 +19,17 @@ export function RemediationPage({
   tokens: ThemeTokens;
   /** Resolves to null on success, otherwise the backend's error message. */
   onDecision: (itemId: string, decision: Decision, reason?: string, choice?: string) => Promise<string | null>;
-  onRun: (action: "validate" | "publish", runTests: boolean) => Promise<RunResult>;
+  onRun: (action: RemediationAction, options: RemediationOptions) => Promise<RunResult>;
 }) {
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [runTests, setRunTests] = useState(false);
+  const [lockfiles, setLockfiles] = useState(false);
+  const [allowNetwork, setAllowNetwork] = useState(false);
   const [lastRun, setLastRun] = useState<Record<string, unknown> | null>(null);
+  const offlineScan = scan.execution_policy?.mode === "offline";
 
   const items: RemediationCandidate[] = scan.remediation_lifecycle ?? [];
   const { isLight, glassCard, glassInput, textPrimary, textSecondary, textMuted } = tokens;
@@ -54,14 +57,37 @@ export function RemediationPage({
     }
   };
 
-  const run = async (action: "validate" | "publish") => {
-    if (action === "publish" && !window.confirm(`Push a branch with the ${approvedCount} approved change(s) and open a pull request? It will not be merged.`)) return;
+  const lastLocks = (lastRun?.lockfiles as LockfileResult[] | undefined) ?? [];
+  const lastGenerated = (lastRun?.generated as string[] | undefined) ?? [];
+  const lastConsistent = lastRun?.lock_consistent !== false;
+  const canApply = !!lastRun && typeof lastRun.diff_sha256 === "string" && lastRun.validation_status !== "failed" && !lastRun.applied;
+
+  const run = async (action: RemediationAction) => {
+    const options: RemediationOptions = { run_tests: runTests, lockfiles, allow_network: offlineScan && allowNetwork };
+    if (action === "publish") {
+      const stale = lastConsistent ? "" : "\n\nA lockfile will NOT match its manifest (see the validation result).";
+      if (!window.confirm(`Push a branch with the ${approvedCount} approved change(s) and open a pull request? It will not be merged.${stale}`)) return;
+      options.allow_stale_lockfile = !lastConsistent;
+    }
+    if (action === "apply") {
+      if (!canApply) return;
+      const files = (lastRun?.files as string[] | undefined) ?? [];
+      const extra = lastGenerated.length ? `\n\nThis includes regenerated lockfile(s) that were not in the reviewed per-candidate diffs: ${lastGenerated.join(", ")}.` : "";
+      const stale = lastConsistent ? "" : "\n\nA lockfile will NOT match its manifest afterwards; run the command shown in the validation result.";
+      if (!window.confirm(`Write the validated diff into your checkout (${files.join(", ")})? The files stay uncommitted.${extra}${stale}`)) return;
+      Object.assign(options, { expected_diff_sha256: String(lastRun?.diff_sha256), include_lockfiles: lastGenerated.length > 0, allow_stale_lockfile: !lastConsistent });
+    }
     setBusy(action);
-    setFeedback(action === "validate" ? "Validating in an isolated Git worktree..." : "Validating and publishing...");
+    setFeedback({ validate: "Validating in an isolated Git worktree...", publish: "Validating and publishing...", apply: "Re-validating and applying..." }[action]);
     try {
-      const { ok, data } = await onRun(action, runTests);
-      setLastRun(ok ? data : null);
-      setFeedback(ok ? (data.pr_url ? `Pull request created: ${data.pr_url}` : `Validation: ${data.validation_status} (tests ${data.tests})`) : String(data.error));
+      const { ok, data } = await onRun(action, options);
+      setLastRun(ok || data.diff_sha256 ? data : null);
+      const applied = data.applied as string[] | undefined;
+      setFeedback(!ok ? String(data.error)
+        : applied ? `Applied to your checkout: ${applied.join(", ")} (uncommitted; review with git diff)`
+        : data.pr_url ? `${data.reused_pr ? "Already open" : "Pull request created"}: ${data.pr_url}`
+        : data.error ? String(data.error)
+        : `Validation: ${data.validation_status} (tests ${data.tests})`);
     } finally {
       setBusy(null);
     }
@@ -77,7 +103,7 @@ export function RemediationPage({
   };
 
   const stateColor = (state: string) =>
-    ["approved", "validation_passed", "ready_for_pr", "pr_created"].includes(state)
+    ["approved", "validation_passed", "ready_for_pr", "pr_created", "applied"].includes(state)
       ? isLight ? "text-emerald-600" : "text-emerald-400"
       : ["rejected", "validation_failed"].includes(state)
       ? isLight ? "text-red-600" : "text-red-400"
@@ -102,10 +128,24 @@ export function RemediationPage({
         <label className={`flex items-center gap-1 ${textSecondary}`}>
           <input type="checkbox" checked={runTests} onChange={(e) => setRunTests(e.target.checked)} /> Run tests in a container
         </label>
+        <label className={`flex items-center gap-1 ${textSecondary}`}>
+          <input type="checkbox" checked={lockfiles} onChange={(e) => setLockfiles(e.target.checked)} /> Regenerate lockfiles (no package scripts)
+        </label>
+        {offlineScan && (
+          <label className={`flex items-center gap-1 ${isLight ? "text-amber-700" : "text-amber-400"}`}
+            title={`This scan ran offline (${scan.execution_policy?.origin}). Validation stays offline unless you allow network access.`}>
+            <input type="checkbox" checked={allowNetwork} onChange={(e) => setAllowNetwork(e.target.checked)} /> Allow network for this step
+          </label>
+        )}
         <button type="button" className={btn} disabled={!approvedCount || busy !== null} onClick={() => run("validate")}>
           {busy === "validate" ? "Validating..." : "Validate approved"}
         </button>
-        <button type="button" className={btn} disabled={!approvedCount || busy !== null} onClick={() => run("publish")}>
+        <button type="button" className={btn} disabled={!canApply || busy !== null} onClick={() => run("apply")}
+          title="Writes the validated diff shown below into your checkout, after a confirmation">
+          {busy === "apply" ? "Applying..." : "Apply to working tree"}
+        </button>
+        <button type="button" className={btn} disabled={!approvedCount || busy !== null || (offlineScan && !allowNetwork)} onClick={() => run("publish")}
+          title={offlineScan && !allowNetwork ? "This scan ran offline: allow network access to publish" : undefined}>
           {busy === "publish" ? "Publishing..." : "Open pull request"}
         </button>
         {typeof lastRun?.diff === "string" && lastRun.diff && (
@@ -118,6 +158,18 @@ export function RemediationPage({
       {feedback && (
         <div role="status" className={`shrink-0 text-xs px-3 py-2 rounded-lg border ${isLight ? "bg-blue-50 text-blue-800 border-blue-200" : "bg-blue-500/10 text-blue-300 border-blue-500/25"}`}>
           {feedback}
+        </div>
+      )}
+      {lastRun && (lastLocks.length > 0 || (lastRun.policy as { mode?: string } | undefined)?.mode === "offline") && (
+        <div className={`shrink-0 p-3 text-[11px] space-y-1 ${glassCard}`}>
+          {(lastRun.policy as { mode?: string; origin?: string } | undefined)?.mode === "offline" && (
+            <div className={textSecondary}>Network: offline ({String((lastRun.policy as { origin?: string }).origin)}). Steps that need it are reported as unverified, not as passed.</div>
+          )}
+          {lastLocks.map((l) => (
+            <div key={l.lockfile} className={l.consistent ? textSecondary : isLight ? "text-amber-700" : "text-amber-400"}>
+              <b>{l.lockfile}</b> ({l.adapter}): {l.status}{l.consistent ? ", verified consistent with the manifest" : `, not consistent: ${l.command}`} · {l.detail}
+            </div>
+          ))}
         </div>
       )}
 
@@ -167,7 +219,7 @@ export function RemediationPage({
                     {active.status.reason ? ` · ${active.status.reason}` : ""}
                   </div>
                 </div>
-                {!active.manual && active.status.state !== "pr_created" && (
+                {!active.manual && !["pr_created", "applied"].includes(active.status.state) && (
                   <div className="flex flex-wrap gap-2">
                     <button type="button" className={btn} disabled={busy !== null || !!active.stale_reason} onClick={() => decide(active, "approved")}>Approve</button>
                     <button type="button" className={btn} disabled={busy !== null} onClick={() => decide(active, "rejected")}>Reject</button>
@@ -182,7 +234,9 @@ export function RemediationPage({
               {active.stale_reason && <p className={isLight ? "text-amber-700" : "text-amber-400"}>{active.stale_reason}</p>}
               {active.status.stale && <p className={isLight ? "text-amber-700" : "text-amber-400"}>{active.status.reason}</p>}
               <p className={textSecondary}><b>Why:</b> {active.rationale}</p>
-              {active.compatibility && <p className={textSecondary}><b>Compatibility risk:</b> {active.compatibility}</p>}
+              {active.compatibility && <p className={textSecondary}><b>Behavioural change / compatibility risk:</b> {active.compatibility}</p>}
+              {!active.manual && active.applicability && <p className={textSecondary}><b>Applies because:</b> {active.applicability}</p>}
+              {!active.manual && active.validation_requirements && <p className={textSecondary}><b>Check after applying:</b> {active.validation_requirements}</p>}
               {active.manual && <p className={textSecondary}><b>Manual recommendation:</b> {active.recommendation}</p>}
               {active.lock_note && <p className={textSecondary}><b>Lockfile:</b> {active.lock_note}</p>}
               <p className={textSecondary}>
