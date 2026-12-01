@@ -11,7 +11,7 @@
 | **Scan Orchestrator** | `src/core/scan_orchestrator.py` | Validates GitHub HTTPS URLs or local paths, manages workspaces/caching, creates `ScanState`, and invokes `orchestration.pipeline.run_pipeline`. |
 | **LangGraph Pipeline** | `src/orchestration/pipeline.py` | Compiles the 28-node `StateGraph(GraphState)` with parallel Detect branches and SQLite checkpointer. |
 | **Shared State & Schema** | `src/core/scan_state.py`, `src/core/finding_schema.py` | `ScanState` dataclass and `StandardFinding` normalizers. |
-| **Packaging** | `pyproject.toml` | Hatchling (`ignore-vcs = true`), `stackparity = "stackparity.cli:app"`, minimal core deps + `[dashboard]`, `[ai]`, `[sast]`, `[reports]`, `[dev]`, `[all]`. |
+| **Packaging** | `pyproject.toml` | Hatchling (`ignore-vcs = true`), `stackparity = "stackparity.cli:main"`, base dashboard dependencies and optional `[legacy-dashboard]`, `[reports]`, `[dev]` and `[all]` extras. |
 
 ## Developer Verification Commands
 

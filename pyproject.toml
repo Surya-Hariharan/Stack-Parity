@@ -64,7 +64,7 @@ all = [
 ]
 
 [project.scripts]
-stackparity = "stackparity.cli:app"
+stackparity = "stackparity.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/Surya-Hariharan/Stack-Parity"

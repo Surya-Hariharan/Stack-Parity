@@ -639,7 +639,7 @@ class AnalystAgent:
         with rt.step("export") as b:
             self._policy_gate(st, rt)
             res["llm_calls"] = list(llm_log())
-            paths = json_exporter.write_all(res, s.artifacts_dir / "scans", st.prefix)
+            paths = res.setdefault("artifacts", {})
             from reporting.sarif import to_sarif
             from reporting.vex import to_vex
             (s.artifacts_dir / "reports").mkdir(parents=True, exist_ok=True)
@@ -650,11 +650,10 @@ class AnalystAgent:
             (s.artifacts_dir / "graphs" / f"{st.prefix}.json").write_text(json_exporter.dumps(json_exporter.graph_export(res)), encoding="utf-8")
             md = report_generator.generate_markdown(res)
             (s.artifacts_dir / "reports" / f"{st.prefix}-report.md").write_text(md, encoding="utf-8")
-            (s.artifacts_dir / "reports" / f"{st.prefix}-report.html").write_text(report_generator.generate_html(res), encoding="utf-8")
+            (s.artifacts_dir / "reports" / f"{st.prefix}-report.html").write_text(report_generator.markdown_to_html(md), encoding="utf-8")
             paths["report_md"] = str(s.artifacts_dir / "reports" / f"{st.prefix}-report.md")
             paths["report_html"] = str(s.artifacts_dir / "reports" / f"{st.prefix}-report.html")
-            res["artifacts"] = paths
-            b["message"] = f"{len(paths)} report/artifact files written (the scan is saved to SQLite when the run finishes)"
+            b["message"] = f"{len(paths)} reports written (JSON exports and SQLite record follow)"
 
 
 def source_package_view(vulns: list[dict], risks: dict[str, dict]) -> list[dict]:

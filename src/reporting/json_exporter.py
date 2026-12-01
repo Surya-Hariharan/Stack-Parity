@@ -48,8 +48,14 @@ def write_all(result: dict, out_dir: Path, prefix: str) -> dict[str, str]:
         "consolidated": (f"{prefix}-consolidated.json", consolidated_export(result)),
     }
     paths = {}
+    artifacts = result.setdefault("artifacts", {})
     for k, (name, obj) in files.items():
         p = out_dir / name
-        p.write_text(dumps(obj), encoding="utf-8")
-        paths[k] = str(p)
+        # The consolidated result includes the paths of the files written for this scan.
+        artifacts[k] = paths[k] = str(p)
+        try:
+            p.write_text(dumps(obj), encoding="utf-8")
+        except Exception:
+            artifacts.pop(k, None)
+            raise
     return paths

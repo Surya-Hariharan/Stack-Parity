@@ -162,7 +162,10 @@ def generate_markdown(result: dict, extras: dict | None = None) -> str:
 
 
 def generate_html(result: dict, extras: dict | None = None) -> str:
-    md = generate_markdown(result, extras)
+    return markdown_to_html(generate_markdown(result, extras))
+
+
+def markdown_to_html(md: str) -> str:
     body = []
     in_table = False
     for line in md.splitlines():

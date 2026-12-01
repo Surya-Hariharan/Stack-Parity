@@ -382,7 +382,8 @@ def scan(
         _next_steps(result)
 
     if dashboard:
-        _launch_dashboard(scan_id=result["repo"]["scan_id"], open_browser=interactive)
+        dashboard_code = _launch_dashboard(scan_id=result["repo"]["scan_id"], open_browser=interactive)
+        exit_code = exit_code or dashboard_code
 
     raise typer.Exit(code=exit_code)
 

@@ -3,7 +3,7 @@
 ## 1. PyPI Packaging (`pyproject.toml` & `src/stackparity/`)
 
 - **Build backend**: `hatchling>=1.25` with `[tool.hatch.build.targets.wheel] ignore-vcs = true` so `src/` is always packaged into the wheel even though `.gitignore` excludes `src/` from Git.
-- **Entry point**: `stackparity = "stackparity.cli:app"` (`src/stackparity/cli.py` -> `src/cli/main.py`).
+- **Entry point**: `stackparity = "stackparity.cli:main"`. The version command runs from the entry module. Other commands load the Typer app in `src/cli/main.py`.
 - **Packaged Dashboard**: `src/stackparity/dashboard_app.py` is inside the wheel, so `stackparity dashboard` works from `pipx` / `uv tool` installs anywhere on disk.
 - **Optional Extras**:
   - `[dashboard]`: `streamlit`, `pandas`, `reportlab`

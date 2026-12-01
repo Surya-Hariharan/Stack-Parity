@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import time
+from pathlib import Path
 
 import pytest
 from starlette.testclient import TestClient
@@ -55,6 +56,30 @@ def test_polyglot_inventory_and_support_levels(polyglot):
     assert support["C++"] == "unknown"
     assert not any("not implemented" in line for line in result["limitations"])
     assert sorted(p for p in polyglot.rglob("*")) == before, "scanning is read-only"
+    consolidated = json.loads(Path(result["artifacts"]["consolidated"]).read_text(encoding="utf-8"))
+    assert consolidated["orchestration"] == result["orchestration"]
+    assert consolidated["artifacts"] == result["artifacts"]
+
+
+def test_json_export_failure_preserves_the_scan_record(polyglot, monkeypatch):
+    from config.settings import get_settings
+    from reporting import json_exporter
+    from storage.database import Database
+
+    calls = []
+
+    def fail_export(result, out_dir, prefix):
+        calls.append(result["repo"]["scan_id"])
+        raise OSError("test export failure")
+
+    monkeypatch.setattr(json_exporter, "write_all", fail_export)
+    result = _scan(polyglot)
+    scan_id = result["repo"]["scan_id"]
+    saved = Database(get_settings().db_path).load_scan(scan_id)
+    assert calls == [scan_id]
+    assert saved["status"] == "completed_with_errors"
+    assert any(e["stage"] == "export" for e in saved["errors"])
+    assert saved["coverage"]["complete"] is False
 
 
 def test_lockfile_wins_over_manifest(tmp_path):

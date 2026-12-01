@@ -132,7 +132,7 @@ async def api_diagnostics(request) -> Response:  # type: ignore[no-untyped-def]
     return _json_resp(await asyncio.to_thread(diagnostics, get_settings()))
 
 
-async def api_list_scans(request) -> Response:  # type: ignore[no-untyped-def]
+def api_list_scans(request) -> Response:  # type: ignore[no-untyped-def]
     try:
         limit = int(request.query_params.get("limit", "25"))
         offset = int(request.query_params.get("offset", "0"))
@@ -144,11 +144,11 @@ async def api_list_scans(request) -> Response:  # type: ignore[no-untyped-def]
 
 
 
-async def api_get_scan(request) -> Response:  # type: ignore[no-untyped-def]
+def api_get_scan(request) -> Response:  # type: ignore[no-untyped-def]
     scan_id = request.path_params["scan_id"]
     db = _db()
     if scan_id == "latest":
-        recent = _list_scans(limit=1)
+        recent = db.list_scans(limit=1)
         if not recent:
             return _json_resp({"error": "No scans found"}, status_code=404)
         scan_id = recent[0]["scan_id"]
@@ -159,7 +159,7 @@ async def api_get_scan(request) -> Response:  # type: ignore[no-untyped-def]
     data["remediation_runs"] = db.remediation_runs(scan_id)
     try:
         from remediation import lifecycle
-        data["remediation_lifecycle"] = await asyncio.to_thread(lifecycle.overview, db, data)
+        data["remediation_lifecycle"] = lifecycle.overview(db, data)
     except Exception as exc:  # the scan is still readable; say why the review list is missing
         data["remediation_lifecycle"] = []
         data.setdefault("limitations", []).append(f"Remediation review state unavailable: {type(exc).__name__}")
@@ -307,7 +307,7 @@ async def api_remediation_execute(request) -> Response:  # type: ignore[no-untyp
     return _json_resp(_run_payload(run, written))
 
 
-async def api_export_scan(request) -> Response:  # type: ignore[no-untyped-def]
+def api_export_scan(request) -> Response:  # type: ignore[no-untyped-def]
     scan_id = request.path_params["scan_id"]
     kind = request.path_params["kind"].lower()
     db = _db()
@@ -329,12 +329,16 @@ async def api_export_scan(request) -> Response:  # type: ignore[no-untyped-def]
         except OSError:
             return _json_resp({"error": "SBOM file not available"}, status_code=404)
 
-    try:
-        mem = Memory(db)
-        url = (data.get("repo") or {}).get("url") or ""
-        extras = {"decisions": mem.decisions(url), "approvals": mem.approvals(url), "audit": mem.audit_log(url, 30)}
-    except Exception:
-        extras = {}
+    extras = {}
+    if kind in ("vex", "markdown", "html"):
+        try:
+            mem = Memory(db)
+            url = (data.get("repo") or {}).get("url") or ""
+            extras = {"decisions": mem.decisions(url)}
+            if kind != "vex":
+                extras.update(approvals=mem.approvals(url), audit=mem.audit_log(url, 30))
+        except Exception:
+            extras = {}
 
     if kind == "sarif":
         return Response(
@@ -384,7 +388,7 @@ async def ws_sync(websocket: WebSocket) -> None:
     db_path = get_settings().db_path
     last_mtime = _db_mtime_ns(db_path)
     try:
-        recent = _list_scans(limit=25)
+        recent = await asyncio.to_thread(_list_scans, 25)
         await websocket.send_text(json.dumps({
             "type": "connected",
             "latest_scan_id": recent[0]["scan_id"] if recent else None,
@@ -400,7 +404,7 @@ async def ws_sync(websocket: WebSocket) -> None:
             cur_mtime = _db_mtime_ns(db_path)
             if cur_mtime != last_mtime:
                 last_mtime = cur_mtime
-                scans = _list_scans(limit=25)
+                scans = await asyncio.to_thread(_list_scans, 25)
                 await websocket.send_text(json.dumps({
                     "type": "db_updated",
                     "latest_scan_id": scans[0]["scan_id"] if scans else None,

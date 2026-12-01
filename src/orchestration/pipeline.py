@@ -258,11 +258,22 @@ def run_pipeline(st: ScanState, rt: Runtime, workspace: Optional[Path]) -> dict[
                             "callback_errors": rt.callback_errors, "graph": mermaid()}
     try:
         json_exporter.write_all(res, s.artifacts_dir / "scans", st.prefix)
+    except Exception as e:
+        res.setdefault("errors", []).append({"stage": "export", "error": f"{type(e).__name__}: {str(e)[:300]}"})
+        res["status"] = "completed_with_errors"
+        res["limitations"].append("Some JSON exports could not be written. Saved results can still be exported from StackParity.")
+        from reporting.view import coverage
+        res["coverage"] = coverage(res)
+    try:
         db.save_scan(res)
-        for old in db.prune_repo(info.url, s.keep_scans_per_repo):
-            gm.remove_artifacts(s, old)
     except Exception as e:  # never silent: the user must know the result was not persisted
         res.setdefault("errors", []).append({"stage": "persist", "error": f"{type(e).__name__}: {str(e)[:300]}"})
         res["status"] = "completed_with_errors"
-        res["limitations"].append("The result could not be saved to the database/artifacts; it is shown for this session only.")
+        res["limitations"].append("The result could not be saved to the database.")
+    else:
+        try:
+            for old in db.prune_repo(info.url, s.keep_scans_per_repo):
+                gm.remove_artifacts(s, old)
+        except Exception as e:
+            res["limitations"].append(f"Older scan cleanup failed: {type(e).__name__}: {str(e)[:300]}")
     return res
