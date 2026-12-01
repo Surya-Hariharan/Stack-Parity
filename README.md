@@ -56,12 +56,12 @@ python -m venv .venv
 # source .venv/bin/activate
 
 python -m pip install --upgrade pip
-python -m pip install -e ".[dev]"
 npm --prefix frontend ci
 npm --prefix frontend run build
+python -m pip install ".[dev]"
 ```
 
-The final two commands build the browser dashboard assets for a source checkout. Published packages bundle those assets and the dashboard server. For development and test conventions, see [Contributing](CONTRIBUTING.md).
+The npm commands build the browser dashboard assets before packaging the source checkout. Published packages bundle those assets and the dashboard server. For development and test conventions, see [Contributing](CONTRIBUTING.md).
 
 ## Quick start
 

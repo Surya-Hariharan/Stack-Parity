@@ -7,6 +7,7 @@ on:
 
 jobs:
   test-matrix:
+    needs: dashboard-build
     strategy:
       fail-fast: false
       matrix:
@@ -15,37 +16,41 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v4
-      - name: Set up Python ${{ matrix.python-version }}
-        run: uv python install ${{ matrix.python-version }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: ci-wheel
+          path: dist
       - name: Compile public Python interfaces
-        run: uv run --no-project --python ${{ matrix.python-version }} python -m compileall -q src
+        run: python -m compileall -q src
       - name: Install full engine dependencies
-        if: hashFiles('src/cli/main.py') != ''
+        shell: bash
         run: |
-          uv venv --python ${{ matrix.python-version }} .venv
-          uv pip install --python .venv -e ".[dev,dashboard]"
+          wheel=(dist/*.whl)
+          python -m pip install "${wheel[0]}[dev]"
       - name: Run full engine tests
-        if: hashFiles('src/cli/main.py') != ''
-        run: uv run --python .venv pytest -q
+        run: python -m pytest -q
 
   dashboard-build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - run: npm --prefix frontend ci
       - run: npm --prefix frontend run build
-      - name: Build and install the distribution in a full engine checkout
-        if: hashFiles('src/cli/main.py') != ''
+      - name: Build and test the installed wheel
         run: |
           python -m pip wheel --no-deps . -w dist
-          python -m venv "$RUNNER_TEMP/clean"
-          "$RUNNER_TEMP/clean/bin/pip" install dist/*.whl
-          cd "$RUNNER_TEMP"
-          mkdir scan-target
-          cd scan-target
-          "$RUNNER_TEMP/clean/bin/stackparity" scan --offline --json
-          "$RUNNER_TEMP/clean/bin/stackparity" sbom --out "$RUNNER_TEMP/inventory.json"
+          wheel=(dist/*.whl)
+          python scripts/verify_installed_wheel.py --wheel "${wheel[0]}" --dashboard
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ci-wheel
+          path: dist/*.whl

@@ -1,6 +1,7 @@
 name: StackParity Release (PyPI Trusted Publishing)
 
 on:
+  workflow_dispatch:
   push:
     tags:
       - "v*"
@@ -19,16 +20,17 @@ jobs:
           node-version: 22
       - run: npm --prefix frontend ci
       - run: npm --prefix frontend run build
-      - name: Install & test
-        run: |
-          uv venv .venv
-          uv pip install --python .venv -e ".[dev,dashboard]"
-          uv run --python .venv pytest -q
-      - name: Self-scan StackParity repository & generate SBOM
-        run: |
-          uv run --python .venv stackparity scan . --offline --no-ai --format sarif --out stackparity-self.sarif
       - name: Build distribution artifacts (wheel + sdist)
         run: uv build
+      - name: Install & test
+        run: |
+          uv venv --python 3.11 .venv
+          wheel=(dist/*.whl)
+          uv pip install --python .venv "${wheel[0]}[dev]"
+          .venv/bin/python -m pytest -q
+      - name: Self-scan StackParity repository & generate SBOM
+        run: |
+          .venv/bin/stackparity scan . --offline --no-ai --format sarif --out stackparity-self.sarif
       - uses: actions/upload-artifact@v4
         with:
           name: dist-artifacts
@@ -60,6 +62,7 @@ jobs:
           python scripts/verify_installed_wheel.py --wheel "${wheel[0]}" --dashboard
 
   publish-pypi:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: verify-install
     runs-on: ubuntu-latest
     environment:

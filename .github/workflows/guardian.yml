@@ -1,6 +1,7 @@
-# Example: gate a pull request / release on the Guardian policy, and re-check stored inventories every night.
+# Scan pull requests and recheck the default branch nightly.
 name: supply-chain-guardian
 on:
+  workflow_dispatch:
   pull_request:
   schedule:
     - cron: "17 3 * * *"
@@ -15,14 +16,16 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install -r requirements.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm --prefix frontend ci
+      - run: npm --prefix frontend run build
+      - run: python -m pip install .
       - name: Scan and gate (exit code 1 blocks the build)
-        run: python guardian.py scan https://github.com/${{ github.repository }} --policy default --format sarif --out guardian.sarif --quiet
+        run: stackparity scan . --policy default --format sarif --out guardian.sarif --non-interactive
       - name: Upload SARIF
-        if: always()
-        uses: github/codeql-action/upload-sarif@v3
+        if: always() && hashFiles('guardian.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: guardian.sarif
-      - name: Nightly monitor (only on schedule)
-        if: github.event_name == 'schedule'
-        run: python guardian.py monitor

@@ -1,2 +1,2 @@
-# Development installation from the full source workspace.
--e .[dev,dashboard,reports]
+# Development installation after building the frontend.
+.[dev,reports]
