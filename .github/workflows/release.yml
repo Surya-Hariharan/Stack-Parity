@@ -32,9 +32,10 @@ jobs:
         run: |
           .venv/bin/stackparity scan . --offline --no-ai --format sarif --out stackparity-self.sarif
       - name: Verify the dashboard in Chromium against the release wheel
+        timeout-minutes: 5
         run: |
-          npm --prefix frontend exec -- playwright install --with-deps chromium
-          STACKPARITY_TEST_BIN="$PWD/.venv/bin/stackparity" npm --prefix frontend run test:e2e
+          browser="$(command -v google-chrome)"
+          STACKPARITY_TEST_BROWSER="$browser" STACKPARITY_TEST_BIN="$PWD/.venv/bin/stackparity" npm --prefix frontend run test:e2e
       - uses: actions/upload-artifact@v4
         with:
           name: dist-artifacts

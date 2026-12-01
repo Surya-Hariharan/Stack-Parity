@@ -53,10 +53,12 @@ jobs:
           python -m pip install "${wheel[0]}"
       - name: Verify the dashboard in Chromium against the installed wheel
         working-directory: frontend
+        timeout-minutes: 5
         run: |
-          npx playwright install --with-deps chromium
-          npm run test:e2e
+          browser="$(command -v google-chrome)"
+          STACKPARITY_TEST_BROWSER="$browser" npm run test:e2e
       - uses: actions/upload-artifact@v4
         with:
           name: ci-wheel
           path: dist/*.whl
+          overwrite: true

@@ -53,4 +53,4 @@ Non-interactive mode never prompts and never treats the lack of a prompt as cons
 
 ## Legacy Streamlit dashboard
 
-The legacy dashboard (`--legacy`) can create a local branch for an explicitly approved proposal through a temporary worktree. Its **Accept & Apply Changes** action for local scans edits files in place, with an undo record, when you click it. It does not use the review states above.
+The legacy Streamlit dashboard (`--legacy`) displays proposals and validation previews. Use the CLI or the React dashboard to approve changes, apply fixes to a checkout, or open a pull request.

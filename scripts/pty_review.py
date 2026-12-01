@@ -37,6 +37,7 @@ class Term:
         import queue
         import threading
         self.raw = ""
+        self.consumed = 0
         self.q: "queue.Queue[str]" = queue.Queue()
         if os.name == "nt":
             import winpty
@@ -71,16 +72,15 @@ class Term:
     def expect(self, pattern: str, timeout: float = 60) -> str:
         rx = re.compile(pattern)
         end = time.time() + timeout
-        start = len(self.text())
         while time.time() < end:
+            match = rx.search(self.text(), self.consumed)
+            if match:
+                self.consumed = match.end()
+                return match.group(0)
             chunk = self._read()
             if chunk:
                 self.raw += chunk
-            t = self.text()
-            m = rx.search(t, max(0, start - 200))
-            if m:
-                return m.group(0)
-            if not chunk:
+            else:
                 if not self.alive():
                     break
                 time.sleep(0.05)
@@ -155,12 +155,15 @@ def main() -> int:
         t.expect(r"\[a\]pprove", 90)
         t.send("d\r")                      # full diff
         t.expect(r"\+\+\+ b/", 30)
+        t.expect(r"\[a\]pprove", 30)
         t.send("e\r")                      # evidence
         t.expect(r"(?i)evidence", 30)
+        t.expect(r"\[a\]pprove", 30)
         t.send("a\r")
         t.expect(r"Reason", 30)
         t.send("reviewed in a real terminal\r")
         t.expect(r"approved\.", 30)
+        t.expect(r"\[a\]pprove", 30)
         t.send("r\r")
         t.expect(r"Reason", 30)
         t.send("\r")
