@@ -12,7 +12,7 @@ license = { text = "Apache-2.0" }
 authors = [{ name = "StackParity Contributors" }]
 keywords = ["security", "supply-chain", "sbom", "cyclonedx", "cve", "sast", "iac", "cli", "stackparity"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Intended Audience :: Information Technology",

@@ -4,7 +4,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-__version__ = "0.1.0rc1"  # single source of truth: pyproject.toml reads it ([tool.hatch.version])
+__version__ = "1.0.0"  # single source of truth: pyproject.toml reads it ([tool.hatch.version])
 __app_name__ = "StackParity"
 
 # Installed wheels ship the engine packages under stackparity/_engine (so they cannot shadow the host environment's modules);

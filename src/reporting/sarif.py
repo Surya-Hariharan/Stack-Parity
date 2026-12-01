@@ -18,6 +18,7 @@ def to_sarif(r: dict, version: str = __version__) -> dict[str, Any]:
     inv = r.get("investigations") or {}
     rules: dict[str, dict] = {}
     results: list[dict] = []
+    install_hook_metadata: list[dict] = []
 
     def rule(rid: str, name: str, desc: str, help_: str, sev: str | None, uri: str | None = None) -> None:
         if rid not in rules:
@@ -49,6 +50,11 @@ def to_sarif(r: dict, version: str = __version__) -> dict[str, Any]:
         if not f["non_cve"] or f["source_engine"] in ("pipeline_analysis", "package_risk"):
             continue  # vulnerabilities, pipeline and package-risk results were added above
         ev = (f.get("evidence") or [{}])[0]
+        if f["source_engine"] == "suspicious_changes" and f["finding_id"].startswith("LOCK-INSTALL-SCRIPT-"):
+            # A lockfile flag records that a hook exists. Actual suspicious script behavior has its own SARIF result.
+            install_hook_metadata.append({"findingId": f["finding_id"], "description": f["title"],
+                                          "location": _loc(ev.get("file_path"), ev.get("line"))})
+            continue
         rid = f.get("rule_id") or f"{f['source_engine']}/{f['category']}"
         sev = None if f["severity"] == "UNKNOWN" else f["severity"]
         fix = (f.get("remediation") or {}).get("summary") or ""
@@ -61,4 +67,5 @@ def to_sarif(r: dict, version: str = __version__) -> dict[str, Any]:
     return {"$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0",
             "runs": [{"tool": {"driver": {"name": "StackParity", "version": version, "informationUri": repo.get("url") or "", "rules": list(rules.values())}},
                       "results": results,
-                      "properties": {"repository": repo.get("url"), "commit": repo.get("commit_sha"), "generatedBy": "evidence-gated agents; verdicts cite evidence ids", "coverage": r.get("coverage")}}]}
+                      "properties": {"repository": repo.get("url"), "commit": repo.get("commit_sha"), "generatedBy": "evidence-gated agents; verdicts cite evidence ids",
+                                     "coverage": r.get("coverage"), "lockfileInstallMetadata": install_hook_metadata}}]}

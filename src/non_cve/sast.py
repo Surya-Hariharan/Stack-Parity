@@ -23,7 +23,8 @@ _SINKS_PY = {
     "exec": ("SAST-PY-002", "Arbitrary code execution via exec()", "CRITICAL"),
     "system": ("SAST-PY-003", "OS command execution via os.system()", "HIGH"),
     "popen": ("SAST-PY-004", "OS command execution via os.popen()", "HIGH"),
-    "loads": ("SAST-PY-005", "Unsafe deserialization via pickle/marshal loads()", "HIGH"),
+    "pickle.loads": ("SAST-PY-005", "Unsafe deserialization via pickle/marshal loads()", "HIGH"),
+    "marshal.loads": ("SAST-PY-005", "Unsafe deserialization via pickle/marshal loads()", "HIGH"),
 }
 
 _FRAMEWORK_REGEX_RULES: list[tuple[tuple[str, ...], re.Pattern[str], str, str, str, str]] = [
@@ -39,14 +40,6 @@ _FRAMEWORK_REGEX_RULES: list[tuple[tuple[str, ...], re.Pattern[str], str, str, s
      re.compile(r"cors\s*\(\s*\{[^}]*origin\s*:\s*['\"]\*['\"][^}]*credentials\s*:\s*true", re.S),
      "SAST-EXP-001", "Insecure CORS wildcard origin with credentials enabled", "HIGH",
      "Restrict CORS origin to an explicit allow-list."),
-    ((".py",),
-     re.compile(r"app\.run\s*\([^)]*debug\s*=\s*True|DEBUG\s*=\s*True"),
-     "SAST-PY-010", "Web framework debug mode enabled", "MEDIUM",
-     "Disable DEBUG mode in production configurations."),
-    ((".py",),
-     re.compile(r"yaml\.load\s*\([^)]*\)(?!.*SafeLoader)"),
-     "SAST-PY-011", "Unsafe yaml.load() without SafeLoader", "HIGH",
-     "Use yaml.safe_load() or Loader=yaml.SafeLoader."),
     ((".java", ".kt"),
      re.compile(r"Runtime\.getRuntime\(\)\.exec\s*\(|new\s+ObjectInputStream\s*\("),
      "SAST-JAVA-001", "Dangerous command execution or unsafe Java deserialization", "HIGH",
@@ -58,7 +51,17 @@ _FRAMEWORK_REGEX_RULES: list[tuple[tuple[str, ...], re.Pattern[str], str, str, s
 ]
 
 
-def _scan_python_ast(rel_path: str, text: str) -> list[dict[str, Any]]:
+def _qualified_name(node: ast.AST | None, imports: dict[str, str]) -> str:
+    suffix = []
+    while isinstance(node, ast.Attribute):
+        suffix.append(node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name):
+        return ""
+    return ".".join([imports.get(node.id, node.id), *reversed(suffix)])
+
+
+def _scan_python_ast(rel_path: str, text: str, offset: int = 0) -> list[dict[str, Any]]:
     findings: list[dict[str, Any]] = []
     try:
         tree = ast.parse(text)
@@ -67,6 +70,26 @@ def _scan_python_ast(rel_path: str, text: str) -> list[dict[str, Any]]:
 
     tainted_vars: set[str] = set()
     lines = text.splitlines()
+    nodes = list(ast.walk(tree))
+    imports: dict[str, str] = {}
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            for name in node.names:
+                root = name.name.split(".")[0]
+                imports[name.asname or root] = name.name if name.asname else root
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            for name in node.names:
+                imports[name.asname or name.name] = f"{node.module}.{name.name}"
+
+    def framework(node: ast.AST, rule_id: str, title: str, severity: str, remediation: str) -> None:
+        ln = node.lineno
+        findings.append({
+            "finding_id": f"SAST-FW-{offset + len(findings) + 1:03d}", "rule_id": rule_id, "title": title,
+            "description": f"Framework security rule {rule_id} matched in {rel_path}:{ln}.",
+            "classification": "HEURISTIC_FLAG", "severity": severity, "confidence": "MEDIUM",
+            "file_path": rel_path, "line": ln, "snippet": lines[ln - 1].strip()[:200],
+            "evidence_kind": "ast", "remediation_text": remediation,
+        })
 
     def _is_tainted(node: ast.AST) -> bool:
         for sub in ast.walk(node):
@@ -76,23 +99,26 @@ def _scan_python_ast(rel_path: str, text: str) -> list[dict[str, Any]]:
                 return True
         return False
 
-    for node in ast.walk(tree):
+    for node in nodes:
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Constant) and node.value.value is True:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if any(isinstance(target, ast.Name) and target.id == "DEBUG" for target in targets):
+                framework(node, "SAST-PY-010", "Web framework debug mode enabled", "MEDIUM",
+                          "Disable DEBUG mode in production configurations.")
         if isinstance(node, ast.Assign) and _is_tainted(node.value):
             for t in node.targets:
                 if isinstance(t, ast.Name):
                     tainted_vars.add(t.id)
         if isinstance(node, ast.Call):
-            fn_name = ""
-            if isinstance(node.func, ast.Name):
-                fn_name = node.func.id
-            elif isinstance(node.func, ast.Attribute):
-                fn_name = node.func.attr
-            if fn_name in _SINKS_PY and node.args and _is_tainted(node.args[0]):
-                rule_id, title, sev = _SINKS_PY[fn_name]
+            qualified = _qualified_name(node.func, imports)
+            fn_name = node.func.attr if isinstance(node.func, ast.Attribute) else qualified.rpartition(".")[2]
+            sink = _SINKS_PY.get(qualified) or _SINKS_PY.get(fn_name)
+            if sink and node.args and _is_tainted(node.args[0]):
+                rule_id, title, sev = sink
                 ln = getattr(node, "lineno", 1)
                 snip = lines[ln - 1].strip() if 1 <= ln <= len(lines) else ""
                 findings.append({
-                    "finding_id": f"SAST-AST-{len(findings) + 1:03d}",
+                    "finding_id": f"SAST-AST-{offset + len(findings) + 1:03d}",
                     "rule_id": rule_id,
                     "title": f"Tainted input reaches {title}",
                     "description": f"Untrusted source flows into '{fn_name}()' in {rel_path}:{ln}.",
@@ -105,6 +131,17 @@ def _scan_python_ast(rel_path: str, text: str) -> list[dict[str, Any]]:
                     "evidence_kind": "taint",
                     "remediation_text": f"Validate/sanitize untrusted input or avoid '{fn_name}()'.",
                 })
+            keywords = {kw.arg: kw.value for kw in node.keywords}
+            if qualified == "yaml.load":
+                loader = keywords.get("Loader", node.args[1] if len(node.args) > 1 else None)
+                if _qualified_name(loader, imports) not in {"yaml.SafeLoader", "yaml.CSafeLoader", "yaml.loader.SafeLoader"}:
+                    framework(node, "SAST-PY-011", "Unsafe yaml.load() without SafeLoader", "HIGH",
+                              "Use yaml.safe_load() or Loader=yaml.SafeLoader.")
+            if _qualified_name(node.func, {}) == "app.run":
+                debug = keywords.get("debug")
+                if isinstance(debug, ast.Constant) and debug.value is True:
+                    framework(node, "SAST-PY-010", "Web framework debug mode enabled", "MEDIUM",
+                              "Disable DEBUG mode in production configurations.")
             # subprocess(..., shell=True)
             if fn_name in ("run", "Popen", "call", "check_output"):
                 for kw in node.keywords:
@@ -112,7 +149,7 @@ def _scan_python_ast(rel_path: str, text: str) -> list[dict[str, Any]]:
                         ln = getattr(node, "lineno", 1)
                         snip = lines[ln - 1].strip() if 1 <= ln <= len(lines) else ""
                         findings.append({
-                            "finding_id": f"SAST-SUB-{len(findings) + 1:03d}",
+                            "finding_id": f"SAST-SUB-{offset + len(findings) + 1:03d}",
                             "rule_id": "SAST-PY-006",
                             "title": "Subprocess invoked with shell=True",
                             "description": f"shell=True enables command injection if any argument is user-controlled ({rel_path}:{ln}).",
@@ -204,7 +241,7 @@ class SastTaintScanner:
                 continue
             files_scanned += 1
             if ext == ".py":
-                findings.extend(_scan_python_ast(rel_path, text))
+                findings.extend(_scan_python_ast(rel_path, text, offset=len(findings)))
             for exts, pat, rule_id, title, sev, rem in _FRAMEWORK_REGEX_RULES:
                 if ext not in exts:
                     continue

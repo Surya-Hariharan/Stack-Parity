@@ -43,4 +43,4 @@ Computed by the backend when a scan is read, so older stored scans get the same 
 
 ## Exports
 
-CycloneDX SBOM, CycloneDX 1.6 VEX, SARIF 2.1.0 (vulnerabilities and every non-CVE finding), Markdown, HTML and JSON.
+Exports include CycloneDX SBOM, CycloneDX 1.6 VEX, SARIF 2.1.0, Markdown, HTML and JSON. SARIF represents dependency install-hook declarations from lockfile flags as `run.properties.lockfileInstallMetadata`. Findings based on suspicious script contents still appear as SARIF results.

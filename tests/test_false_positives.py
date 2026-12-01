@@ -247,3 +247,46 @@ jobs:
         if s.get("scenario_type") == "pipeline_hijack"
     ]
     assert len(all_pipeline_scenarios) == 0
+
+
+def test_python_sast_resolves_deserializers_and_checks_executable_syntax():
+    from non_cve.sast import _scan_python_ast
+
+    code = """import json as decoder
+import pickle as serializer
+import yaml as config
+from json import loads as parse_json
+from marshal import loads as read_binary
+from yaml import SafeLoader as Safe
+
+fixture = 'app.run(debug=True); DEBUG = True; yaml.load(request.body)'
+ordinary = decoder.loads(request.body)
+more_json = parse_json(request.body)
+safe = config.load(request.body, Loader=Safe)
+unsafe = config.load(request.body)
+binary = serializer.loads(request.body)
+more_binary = read_binary(request.body)
+DEBUG: bool = True
+app.run(debug=True)
+"""
+    findings = _scan_python_ast("main.py", code)
+    assert {finding["line"]: finding["rule_id"] for finding in findings} == {
+        12: "SAST-PY-011", 13: "SAST-PY-005", 14: "SAST-PY-005",
+        15: "SAST-PY-010", 16: "SAST-PY-010",
+    }
+
+
+def test_sarif_preserves_lockfile_hook_metadata_and_reports_script_findings():
+    from reporting.sarif import to_sarif
+    from suspicious_changes.lifecycle_script_detector import inspect_lockfile_install_scripts
+
+    metadata = inspect_lockfile_install_scripts(json.dumps({
+        "packages": {"node_modules/fixture": {"version": "1.0.0", "hasInstallScript": True}}
+    }))
+    script = {"id": "SCRIPT-FIXTURE", "category": "Lifecycle Script", "title": "Suspicious command in a hook",
+              "affected_file": "package.json", "line_number": 4, "severity": "HIGH"}
+    run, = to_sarif({"suspicious_changes": {"findings": [*metadata, script]}})["runs"]
+
+    assert [entry["findingId"] for entry in run["properties"]["lockfileInstallMetadata"]] == [metadata[0]["id"]]
+    assert len(run["results"]) == 1
+    assert "Suspicious command" in run["results"][0]["message"]["text"]
