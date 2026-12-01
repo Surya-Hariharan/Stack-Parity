@@ -2,27 +2,44 @@
 
 ## Find the risk. See the fix. Decide what ships.
 
-[![PyPI](https://img.shields.io/pypi/v/stackparity?style=for-the-badge&color=7c3aed&label=PyPI)](https://pypi.org/project/stackparity/)
-[![GitHub release](https://img.shields.io/github/v/release/Surya-Hariharan/Stack-Parity?style=for-the-badge&color=0284c7&label=Release)](https://github.com/Surya-Hariharan/Stack-Parity/releases/latest)
-[![Cross-platform CI](https://github.com/Surya-Hariharan/Stack-Parity/actions/workflows/ci.yml/badge.svg)](https://github.com/Surya-Hariharan/Stack-Parity/actions/workflows/ci.yml)
-[![Apache 2.0 license](https://img.shields.io/badge/License-Apache_2.0-0f766e?style=for-the-badge)](https://github.com/Surya-Hariharan/Stack-Parity/blob/main/LICENSE)
+<p>
+  <a href="https://pypi.org/project/stackparity/"><img src="https://img.shields.io/pypi/v/stackparity?style=for-the-badge&amp;color=7c3aed&amp;label=PyPI" width="120" height="28" alt="PyPI version"></a>
+  <a href="https://github.com/Surya-Hariharan/Stack-Parity/releases/latest"><img src="https://img.shields.io/github/v/release/Surya-Hariharan/Stack-Parity?style=for-the-badge&amp;color=0284c7&amp;label=Tag" width="120" height="28" alt="Latest GitHub release tag"></a>
+  <a href="https://github.com/Surya-Hariharan/Stack-Parity/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Surya-Hariharan/Stack-Parity/ci.yml?style=for-the-badge&amp;branch=main&amp;label=CI" width="120" height="28" alt="Cross-platform CI status on main"></a>
+  <a href="https://github.com/Surya-Hariharan/Stack-Parity/blob/main/LICENSE"><img src="https://img.shields.io/badge/Apache-2.0-0f766e?style=for-the-badge" width="120" height="28" alt="Apache 2.0 license"></a>
+</p>
 
 **A security alert is easy to file. The work starts when someone has to trace it through the dependency tree, decide what to change, and check that the fix is safe.**
 
 StackParity brings that review into your terminal. Point it at a project to inventory dependencies, identify known vulnerabilities and selected code or configuration risks, and review proposed fixes as diffs. Approve the changes you want to validate, then decide whether to apply them. Open the localhost dashboard when you want to explore the evidence.
 
-[**Try it**](#try-it) · [**See the workflow**](#how-it-works) · [**Browse the docs**](#documentation) · [**Read the release notes**](https://github.com/Surya-Hariharan/Stack-Parity/releases/latest)
+[**Install**](#installation) · [**Try it**](#try-it) · [**See the workflow**](#how-it-works) · [**Browse the docs**](#documentation) · [**Read the release notes**](https://github.com/Surya-Hariharan/Stack-Parity/releases/latest)
 
-![StackParity remediation dashboard showing reviewable fixes from an offline scan of the Harbor API demo](https://raw.githubusercontent.com/Surya-Hariharan/Stack-Parity/main/docs/public/images/dashboard-remediation.png)
+## Installation
 
-*StackParity 1.0.0 reviewing a real offline scan of a sample project. The dashboard reads the same records as the CLI.*
+Choose one installer. StackParity requires Python 3.11 or newer and runs on Windows, macOS, and Linux. The package includes the dashboard.
 
-## Try it
-
-Install with Python 3.11 or newer on Windows, macOS, or Linux. The package bundles the frontend and dashboard server.
+**pipx** installs StackParity as an isolated command-line tool.
 
 ```bash
 pipx install stackparity
+```
+
+**uv** also installs StackParity as an isolated command-line tool.
+
+```bash
+uv tool install stackparity
+```
+
+**pip** installs StackParity in your active Python environment.
+
+```bash
+python -m pip install stackparity
+```
+
+## Try it
+
+```bash
 stackparity --version
 stackparity run "/path/to/project"
 ```
@@ -30,17 +47,15 @@ stackparity run "/path/to/project"
 Use your project’s directory or omit the path to scan the current folder. The guided workflow asks whether to open the browser after the run.
 
 <details>
-<summary><strong>Other installers and PATH checks</strong></summary>
-
-```bash
-uv tool install stackparity
-# Or install into an active virtual environment
-python -m pip install stackparity
-```
+<summary><strong>Check that StackParity is on PATH</strong></summary>
 
 On Windows, run `where.exe stackparity`. On macOS or Linux, run `command -v stackparity`. If a pipx install is missing from PATH, run `pipx ensurepath` and open a new terminal.
 
 </details>
+
+![StackParity remediation dashboard showing reviewable fixes from an offline scan of the Harbor API demo](https://raw.githubusercontent.com/Surya-Hariharan/Stack-Parity/main/docs/public/images/dashboard-remediation.png)
+
+*StackParity 1.0.0 reviewing a real offline scan of a sample project. The dashboard reads the same records as the CLI.*
 
 ## How it works
 
