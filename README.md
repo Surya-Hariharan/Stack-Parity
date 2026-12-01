@@ -11,7 +11,7 @@
 
 StackParity brings that review into your terminal. Point it at a project to inventory dependencies, identify known vulnerabilities and selected code or configuration risks, and review proposed fixes as diffs. Approve the changes you want to validate, then decide whether to apply them. Open the localhost dashboard when you want to explore the evidence.
 
-[**Try it**](#try-it) · [**See the workflow**](#how-it-works) · [**See what it scans**](#what-stackparity-can-see) · [**Read the release notes**](https://github.com/Surya-Hariharan/Stack-Parity/releases/latest)
+[**Try it**](#try-it) · [**See the workflow**](#how-it-works) · [**Browse the docs**](#documentation) · [**Read the release notes**](https://github.com/Surya-Hariharan/Stack-Parity/releases/latest)
 
 ![StackParity remediation dashboard showing reviewable fixes from an offline scan of the Harbor API demo](https://raw.githubusercontent.com/Surya-Hariharan/Stack-Parity/main/docs/public/images/dashboard-remediation.png)
 
@@ -118,8 +118,10 @@ See the [contributing guide](https://github.com/Surya-Hariharan/Stack-Parity/blo
 
 ## Documentation
 
-| Topic | Reference |
+Start at the [documentation index](https://github.com/Surya-Hariharan/Stack-Parity/tree/main/docs#readme).
+
+| Goal | Guide |
 | --- | --- |
 | Use StackParity | [CLI reference](https://github.com/Surya-Hariharan/Stack-Parity/blob/main/docs/public/cli-reference.md) · [Configuration](https://github.com/Surya-Hariharan/Stack-Parity/blob/main/docs/public/configuration.md) · [Remediation and pull requests](https://github.com/Surya-Hariharan/Stack-Parity/blob/main/docs/public/remediation-and-prs.md) |
-| Understand the engine | [Architecture](https://github.com/Surya-Hariharan/Stack-Parity/blob/main/docs/public/architecture.md) · [Non-CVE detection](https://github.com/Surya-Hariharan/Stack-Parity/blob/main/docs/public/non-cve-detection.md) · [Scanners and plugins](https://github.com/Surya-Hariharan/Stack-Parity/blob/main/docs/public/plugins.md) · [API and data contracts](https://github.com/Surya-Hariharan/Stack-Parity/blob/main/docs/public/api-contracts.md) |
-| Follow the project | [Changelog](https://github.com/Surya-Hariharan/Stack-Parity/blob/main/CHANGELOG.md) · [Report a bug](https://github.com/Surya-Hariharan/Stack-Parity/issues) · [Report a vulnerability](https://github.com/Surya-Hariharan/Stack-Parity/blob/main/SECURITY.md) |
+| Understand the codebase | [Architecture overview](https://github.com/Surya-Hariharan/Stack-Parity/blob/main/docs/public/architecture.md) · [Engineering guide](https://github.com/Surya-Hariharan/Stack-Parity/tree/main/docs/engineering#readme) · [API and data contracts](https://github.com/Surya-Hariharan/Stack-Parity/blob/main/docs/public/api-contracts.md) |
+| Contribute or report an issue | [Contributing](https://github.com/Surya-Hariharan/Stack-Parity/blob/main/CONTRIBUTING.md) · [Changelog](https://github.com/Surya-Hariharan/Stack-Parity/blob/main/CHANGELOG.md) · [Report a bug](https://github.com/Surya-Hariharan/Stack-Parity/issues) · [Report a vulnerability](https://github.com/Surya-Hariharan/Stack-Parity/blob/main/SECURITY.md) |

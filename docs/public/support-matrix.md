@@ -1,9 +1,11 @@
-# Supported Ecosystems
+# Supported ecosystems
 
-Generated from the ecosystem registry (`stackparity doctor --json` shows the live version). "Manifests" means at least one declaration file of that ecosystem can be parsed; not every file type is.
+Use this matrix to check which ecosystems and files StackParity can analyze. **Manifests** means the engine can parse at least one declaration format for that ecosystem. Run `stackparity doctor --json` to see the ecosystem registry in your installation.
+
+## Feature support
 
 | Technology | Lockfiles | Manifests | Transitive resolution | OSV | Import reachability | Patches | Static rules |
-|---|---|---|---|---|---|---|---|
+| --- | --- | --- | --- | --- | --- | --- | --- |
 | Node.js / npm | yes | yes | yes | yes | yes | yes | - |
 | Python / PyPI | yes | yes | yes | yes | yes | yes | - |
 | Java / Maven & Gradle | yes | yes | yes | yes | yes | yes | - |
@@ -26,7 +28,7 @@ Generated from the ecosystem registry (`stackparity doctor --json` shows the liv
 ## Support levels in a scan
 
 | Level | Meaning |
-|---|---|
+| --- | --- |
 | `supported` | Every dependency file found is a lockfile or format the built-in engine parses. |
 | `partial` | Some files are parsed, or only declarations without a lockfile. Version ranges stay unresolved. |
 | `detected-but-unsupported` | Recognised, but the built-in engine cannot read it. An installed Syft or Trivy may. |

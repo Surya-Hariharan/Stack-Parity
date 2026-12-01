@@ -1,5 +1,14 @@
 # Changelog
 
+Release history for StackParity. For installation and usage, see the [README](README.md).
+
+## Unreleased
+
+### Documentation
+
+- Added a documentation index and moved the codebase guides to [Engineering](docs/engineering/README.md).
+- Updated the architecture, dashboard API, configuration, contribution, and security guides to match the current implementation.
+
 ## [1.0.0](https://github.com/Surya-Hariharan/Stack-Parity/releases/tag/v1.0.0) (2026-12-01)
 
 First stable release. StackParity combines local supply-chain scanning, approval-gated remediation, and a bundled localhost dashboard.

@@ -1,20 +1,24 @@
 # Configuration
 
-Precedence, highest first: `STACKPARITY_<NAME>` environment variable, `.env` in the application home, `stackparity.toml`, built-in default.
+StackParity reads settings from the process environment, the application home, and built-in defaults. Use `stackparity doctor` to inspect configuration problems.
 
-- Application home: `~/.stackparity`, or `STACKPARITY_HOME`. A development checkout that already has a scan database keeps using it unless a home is set.
-- Configuration file: `stackparity.toml` in the application home, or the path in `STACKPARITY_CONFIG`. Files inside a scanned repository are never read as configuration.
-- Secrets (`NVD_API_KEY`, `LLM_API_KEY`) are accepted from the environment only.
-- Invalid values are ignored, the default is used, and `stackparity doctor` reports the problem.
+## Where settings come from
+
+1. Set `STACKPARITY_HOME` to override the default `~/.stackparity`. An existing development checkout with a scan database keeps using its original store unless an app home is supplied.
+2. StackParity loads `.env` from the application home without replacing existing environment variables of the same name. For supported settings, it checks `STACKPARITY_<NAME>` and then the legacy `SCANNER_<NAME>`.
+3. Settings absent from the environment can come from the TOML file selected by `STACKPARITY_CONFIG` or its legacy alias `SCANNER_CONFIG`. By default, StackParity looks for `stackparity.toml` and then `scanner.toml` in the application home. Scanned project folders do not supply configuration automatically.
+4. Remaining settings use built-in defaults. Invalid values fall back to defaults and appear in `stackparity doctor`.
+
+Set `NVD_API_KEY` or `LLM_API_KEY` via the environment. The TOML loader ignores secret keys.
 
 ## Common settings
 
 | Setting | Default | Meaning |
-|---|---|---|
+| --- | --- | --- |
 | `data_dir` | `<home>/data` | SQLite database |
 | `workspace_dir` | `<home>/.workspaces` | Temporary clones and worktrees |
 | `dashboard_port` | `8501` | Dashboard port (the bind address is always `127.0.0.1`) |
-| `http_timeout_s`, `http_retries` | `25`, `3` | Network behaviour |
+| `http_timeout_s`, `http_retries` | `25`, `3` | Network behavior |
 | `syft_timeout_s` | `600` | External SBOM scanner time limit |
 | `metadata_budget_s` | `120` | Registry metadata time budget |
 | `scan_cache_ttl_s` | `86400` | How long a stored scan of the same commit may be reused |
@@ -27,7 +31,7 @@ Precedence, highest first: `STACKPARITY_<NAME>` environment variable, `.env` in 
 ## Environment-only switches
 
 | Variable | Effect |
-|---|---|
+| --- | --- |
 | `STACKPARITY_HOME` | Application home (database, artifacts, exported patches, temporary worktrees) |
 | `CI`, `STACKPARITY_NON_INTERACTIVE` | Same as `--non-interactive`: no prompts; anything needing consent is declined unless `--yes` |
 | `STACKPARITY_GH_BIN` | Absolute path of the GitHub CLI to use instead of `gh` on `PATH` |

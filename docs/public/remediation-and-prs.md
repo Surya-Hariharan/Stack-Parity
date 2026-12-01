@@ -1,6 +1,6 @@
-# Remediation, Approval and Pull Requests
+# Remediation and pull requests
 
-A scan never changes your repository. Changes happen only after you approve each one, and they are applied to your checkout or published only after a further confirmation. Nothing is ever merged.
+A scan proposes changes. Approve the candidates you want StackParity to validate, then explicitly confirm any application to your checkout or pull request publication. Merging remains a separate action in GitHub.
 
 ## Candidates
 
@@ -17,20 +17,24 @@ A finding without a safe automatic change becomes a **manual recommendation** wi
 
 Each decision is stored against the scan ID, the candidate ID, the repository revision (HEAD plus the content of every affected file) and the SHA-256 of the patch. If any of these changes after approval, the approval is invalidated and the candidate returns to `pending_review`. Approving one candidate never approves another. A candidate with a pull request cannot be decided or published again. A lock prevents two sessions (CLI or dashboard) from executing the same changes at once.
 
-## Isolated validation (`fix --apply`, `pr`, dashboard **Validate approved**)
+## Isolated validation
+
+Use `stackparity fix --apply`, `stackparity pr`, or **Validate approved** in the dashboard to validate approved changes.
 
 1. The repository HEAD must match the scanned commit, and the affected files must have no uncommitted changes.
 2. A temporary `git worktree` gets exactly the approved changes, combined per file.
 3. Static compatibility checks run (semver change, yanked or deprecated target versions).
-4. With `--lockfiles`, npm lockfiles are regenerated with `npm install --package-lock-only --ignore-scripts`, so no package code runs. Other ecosystems report the command to run.
-5. With `--run-tests`, the project's tests run in a Docker container. Repository commands never run otherwise.
+4. With `--lockfiles`, supported adapters can regenerate and verify lockfiles in the worktree. The verified adapters cover npm, pnpm, and uv. Adapters that can execute package code require separate opt-in where available. See `stackparity doctor --json` for the installed tools and adapter capabilities.
+5. With `--run-tests`, Docker can install dependencies when the scan policy allows network access. The test phase runs without networking.
 6. The changed tree is rescanned using the same advisory sources as the original scan. Advisories are compared only when both scans consulted OSV.
-7. Status: `validated` only when tests passed and the rescan confirmed the fixes. `partially_validated_no_tests` when tests did not run. `failed` when a compatibility check failed, tests failed, or a new high/critical advisory or new non-CVE finding appeared.
+7. The run reports `validated` when tests pass, the complete rescan confirms the targeted fixes, and lockfiles are consistent. It reports `partially_validated_no_tests` when tests did not run, or `unvalidated` when tests passed but other validation criteria remain unmet. Compatibility failures, failing tests, newly introduced high or critical advisories, new non-CVE findings, and unsuccessful lockfile regeneration can make the run `failed`.
 8. The final diff is shown. The worktree and its branch are removed. Your checkout is not modified.
 
 `fix --apply --to-working-tree` then writes the validated contents into your checkout after a confirmation, only if every affected file is still exactly as reviewed.
 
-## Pull requests (`stackparity pr`)
+## Pull requests
+
+Use `stackparity pr` to preview and publish the approved changes as a pull request.
 
 1. Detects the branch, the `origin` remote, the provider and the GitHub CLI login (`gh auth status`).
 2. Validates the approved changes in a worktree as above, then commits there with your Git identity.

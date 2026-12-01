@@ -1,9 +1,24 @@
-# Security Model & Responsible AI
+# Security and AI
 
-- **Static-First Scanning**: Core scans inspect files and dependency metadata. Sandbox build and test execution belongs to separately authorized remediation.
-- **Credential Protection**: Subprocesses receive a scrubbed allow-listed environment (`scrubbed_env`) for Git and external scanner execution.
-- **Offline & No-AI Modes**: `stackparity scan --offline --no-ai` selects the built-in inventory and skips live advisory matching, remote rules and optional AI.
-- **Evidence Grounding Gate**: When optional LLM reasoning is enabled (`LLM_API_KEY`), AI outputs must cite real `evidence_id` records and cannot downgrade findings below what deterministic evidence supports. Repository content is treated as untrusted input.
-- **Plugins**: Only packages installed in your own Python environment are loaded, never code from a scanned repository.
-- **Honest Coverage**: Skipped or failed analysis is reported as not assessed or partial.
-- **Localhost-Only Dashboard**: `stackparity dashboard` binds strictly to `127.0.0.1` and is never exposed to public network interfaces by default.
+StackParity uses local static analysis and deterministic evidence rules in the default workflow. Online lookups and optional model reasoning have separate controls.
+
+## Choose a scan mode
+
+| Mode | Network and data |
+| --- | --- |
+| Standard | Supported advisory and registry requests may include dependency names and versions. |
+| Deep | Adds advisory and registry checks and forces a fresh scan. |
+| Offline | Uses the built-in inventory and local checks. Skipped live advisory sources appear as **not assessed**. |
+| AI enabled | Optional model reasoning can send relevant finding context to the selected provider. |
+
+```bash
+stackparity scan . --offline --no-ai
+```
+
+## Evidence and trust boundaries
+
+The optional AI path checks responses against stored evidence identifiers and applies deterministic constraints to its conclusions. Repository content is treated as untrusted input. Review the configured provider's data-handling terms before enabling AI for sensitive repositories.
+
+External scanners and trusted plugins run with local process permissions. Git and scanner execution paths use scrubbed environments where applicable. Project test execution belongs to separately authorized remediation.
+
+The dashboard binds to `127.0.0.1`. Keep the application home and reports private. See the [security policy](../../SECURITY.md), [configuration guide](configuration.md), and [dashboard API protections](api-contracts.md).

@@ -1,9 +1,11 @@
-# Scanners and Plugins
+# Scanners and plugins
+
+StackParity includes a built-in inventory engine and static rules. Optional tools and installed plugins extend what a scan can assess.
 
 ## External scanners
 
 | Tool | Used for | Without it |
-|---|---|---|
+| --- | --- | --- |
 | Syft | SBOM generation | Trivy, then the built-in engine |
 | Trivy | SBOM generation, optional image analysis (`CONTAINER_SCAN_ENABLED=1`) | Built-in engine; images are not scanned |
 | Semgrep | Extra static analysis in online scans (it fetches rules) | Built-in AST and pattern rules |
@@ -47,7 +49,7 @@ def register():
 ```
 
 | Hook | Adds |
-|---|---|
+| --- | --- |
 | `non_cve.register_scanner` | An analysis technique. Findings with a new category appear in reports and the dashboard. |
 | `ecosystems.registry.register` | File detection, support level, and optionally a `patcher` |
 | `sbom.lockfile_analyzer.register_parser` | Dependency extraction for a file name |
@@ -56,4 +58,4 @@ def register():
 
 A plugin that fails to load, or a scanner that raises, is reported in the result and does not stop the scan. Plugins run with your user's permissions: install only ones you trust.
 
-**Not yet pluggable:** external SBOM producers (Syft and Trivy are wired into the SBOM engine), advisory sources, and pipeline stages.
+The engine wires in Syft, Trivy, advisory sources, and pipeline stages directly. See the [engineering guide](../engineering/README.md) for their entry points.

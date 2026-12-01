@@ -1,9 +1,15 @@
-# API and Data Contracts
+# API and data contracts
 
-The dashboard is a client of the same engine, database and remediation lifecycle as the CLI. It binds to `127.0.0.1`, accepts only `localhost`/`127.0.0.1` host headers, and rejects cross-origin writes. Every `POST`/`DELETE` also needs the `X-StackParity-Token` header: a random token generated for each `stackparity dashboard` launch and delivered to the page in a `<meta name="stackparity-token">` tag. Other web pages cannot read it. Any local process that can reach the port can still read results.
+The dashboard uses the same engine, database, and remediation lifecycle as the CLI. This reference describes the local API and the shared result model.
 
-| Endpoint | Behaviour |
-|---|---|
+## Access and write protections
+
+The server binds to `127.0.0.1`, accepts `localhost` and `127.0.0.1` host headers, and rejects cross-origin writes. Each `POST` or `DELETE` needs the `X-StackParity-Token` header. The dashboard launcher generates the token for the server and delivers it in a `<meta name="stackparity-token">` tag. Local processes that can reach the port can read results.
+
+## Endpoints
+
+| Endpoint | Behavior |
+| --- | --- |
 | `GET /api/health` | `{status, version}` |
 | `GET /api/diagnostics` | Tools, extras, plugins, ecosystem matrix, configuration problems. No secrets. |
 | `GET /api/scans?limit=N&offset=N` | Paginated history |
@@ -14,9 +20,12 @@ The dashboard is a client of the same engine, database and remediation lifecycle
 | `DELETE /api/job` | Cancel at the next stage boundary (send `{}`) |
 | `POST /api/scans/{id}/remediation/{item}` | `{decision: approved\|rejected\|skipped\|pending_review, reason?, choice?}`. `409` for manual recommendations, stale patches and candidates that already have a PR. |
 | `POST /api/scans/{id}/remediation-actions/validate` | `{run_tests?}`: validate the approved changes in a temporary worktree; returns status, tests, rescan, diff. |
+| `POST /api/scans/{id}/remediation-actions/apply` | Requires `confirm: "apply"` and the reviewed `expected_diff_sha256` from validation. Returns `409` if the validated diff changes or the checkout fails its safety checks. |
 | `POST /api/scans/{id}/remediation-actions/publish` | `{confirm: "publish", run_tests?}`: validate, push and open a GitHub PR. `409` without a GitHub remote and an authenticated `gh`. |
 | `GET /api/scans/{id}/remediation/{item}/preview` | Pull request draft |
 | `/ws/sync` | Same-origin snapshots with `latest_scan_id` and the 25 most recent scans on connection and when the database changes. |
+
+Remediation actions support `run_tests`, `lockfiles`, and `allow_network`. Application can also include generated lockfiles with `include_lockfiles`. Applying or publishing with a stale lockfile requires the separate `allow_stale_lockfile` flag.
 
 ## `coverage`
 
@@ -35,7 +44,7 @@ Stored on each result and returned by `scan --json`.
 
 ## `view`
 
-Computed by the backend when a scan is read, so older stored scans get the same shape: `coverage`, `counts`, `severity`, `exposure`, `ecosystems`, `top_findings` (ordered by contextual risk score), `non_cve` (all non-CVE findings with `classification`, `confidence`, `severity`, evidence location and recommendation), `graph`, `pipeline` and `remediation` totals. Clients should display these and not recompute security figures.
+The backend computes the view when a scan is read, including older stored scans. It supplies `coverage`, `counts`, `severity`, `exposure`, `ecosystems`, `top_findings`, `non_cve`, `graph`, `pipeline`, and `remediation`. Top findings are ordered by contextual risk. Non-CVE findings include classification, confidence, severity, evidence location, and recommendation. Clients display these backend values directly.
 
 ## Other result keys
 

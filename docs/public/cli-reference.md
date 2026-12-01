@@ -1,9 +1,11 @@
-# StackParity CLI Reference
+# StackParity CLI reference
 
-`stackparity --help` and `stackparity <command> --help` show every option with examples. `stackparity --version` prints the version.
+`stackparity --help` lists commands, and `stackparity <command> --help` shows command options. `stackparity --version` prints the installed version.
+
+## Commands
 
 | Command | Description |
-|---|---|
+| --- | --- |
 | `stackparity run [DIR]` | Scan a local project, review fixes, validate the approved changes in a temporary Git worktree, and confirm local application. At the end, choose whether to open the dashboard. With `--non-interactive` it scans and lists only. |
 | `stackparity scan [TARGET]` | Scan a local folder (default `.`) or a public GitHub HTTPS URL. Read-only. |
 | `stackparity findings [SCAN_ID]` | CVE and non-CVE findings, highest severity first (`--severity critical,high`, `--type cve\|non-cve`, `--limit`, `--json`). |
@@ -27,7 +29,7 @@
 ## `scan` options
 
 | Option | Effect |
-|---|---|
+| --- | --- |
 | `--deep` | Add NVD, CISA KEV and registry look-ups; never reuse a stored scan. |
 | `--offline` | No network access. Vulnerabilities are reported as not assessed, never as zero. |
 | `--mode auto\|builtin\|syft\|trivy` | SBOM producer. `auto` tries Syft, then Trivy, then the built-in engine. |
@@ -46,7 +48,7 @@ In a terminal, progress is a live bar driven by the pipeline's own stage events.
 ## `fix` modes
 
 | Invocation | Effect |
-|---|---|
+| --- | --- |
 | `fix` / `fix --dry-run` | Every candidate with its state and exact unified diff. Nothing changes. `--json` for machines. |
 | `fix --interactive` | One candidate at a time: finding IDs, severity, confidence, evidence, file and line, current and proposed code or version, the diff, rationale, compatibility risk, validation status and alternatives. Keys: `a` approve, `r` reject, `s` skip, `d` full diff (paged), `e` evidence, `o` choose another fix, `l` list all, `g` approve a named group after showing each diff, `x` export a patch, `q` quit. |
 | `fix --approve ID [--reason]` / `--reject ID` | Record one decision without a terminal (CI). Repeatable. |
@@ -58,7 +60,7 @@ In a terminal, progress is a live bar driven by the pipeline's own stage events.
 ## Exit codes
 
 | Code | Meaning |
-|---|---|
+| --- | --- |
 | `0` | Success; policy gate passed |
 | `1` | Policy gate failed, validation failed, or nothing approved to publish |
 | `2` | Usage, configuration or execution error; incomplete coverage with `--require-complete` |
