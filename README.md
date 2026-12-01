@@ -19,8 +19,8 @@ Coverage varies by ecosystem and input files. Check the [support matrix](docs/pu
 ## Requirements
 
 - Python 3.11 or later.
-- Git for repository operations and worktree-based remediation.
-- Optional: Node.js and npm to build the dashboard frontend from source.
+- Git for cloning repositories and applying fixes through a temporary worktree. A plain folder can be scanned without Git.
+- Node.js and npm are only needed to build the dashboard from source.
 - Optional: Docker to run project tests during remediation validation.
 - Optional: GitHub CLI (`gh`) to publish pull requests.
 - Optional scanners and integrations, such as Syft, Trivy, or Semgrep, can extend analysis; they are not required for the built-in scan workflow.
@@ -34,6 +34,17 @@ pipx install stackparity
 # or
 uv tool install stackparity
 ```
+
+The installer resolves the Python dependencies declared in the wheel, including the dashboard server. The wheel also contains the compiled frontend.
+
+In a new PowerShell window, verify that the command is on PATH and reports the installed version:
+
+```powershell
+where.exe stackparity
+stackparity --version
+```
+
+`where.exe` lists the executable path. PowerShell uses `where` as an alias for `Where-Object`. On macOS and Linux, use `command -v stackparity`. If PowerShell cannot find a pipx install, run `pipx ensurepath` and open a new terminal.
 
 For development from a source checkout:
 

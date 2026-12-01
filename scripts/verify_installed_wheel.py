@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Verify a built StackParity wheel from a clean environment outside the repository.
 
-Used by CI on every supported OS/Python and runnable locally:
+Used by release CI on Windows, macOS, and Linux and runnable locally:
 
     python scripts/verify_installed_wheel.py --wheel dist/stackparity-*.whl [--dashboard] [--json-out report.json]
 
 Steps (each recorded with its duration and outcome): create a venv in a temporary directory, install the wheel without
-extras, check the entry point and ``--version``/``doctor``, build a representative Git repository, scan it offline, inspect
+extras, check PATH lookup and the exact installed version, run ``doctor``, build a representative Git repository, scan it offline, inspect
 findings and dependency paths, list remediation candidates, approve one and reject another, validate the approved change in
 an isolated worktree, apply it to the working tree and check that exactly the approved line changed, confirm that ``pr``
 without approvals or a remote publishes nothing, then optionally start the bundled dashboard, check readiness, the session
@@ -18,7 +18,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import shutil
 import socket
 import subprocess
@@ -81,6 +80,7 @@ def main() -> int:
     bindir = work / "venv" / ("Scripts" if os.name == "nt" else "bin")
     py = bindir / ("python.exe" if os.name == "nt" else "python")
     sp = bindir / ("stackparity.exe" if os.name == "nt" else "stackparity")
+    env["PATH"] = os.pathsep.join((str(bindir), os.environ.get("PATH", "")))
     repo = work / "sample repo é"   # spaces and non-ASCII on purpose
     facts: dict = {"python": sys.version.split()[0], "platform": sys.platform, "wheel": wheel.name, "wheel_bytes": wheel.stat().st_size}
     try:
@@ -97,14 +97,26 @@ def main() -> int:
             return f"{facts['installed_packages']} packages, {facts['installed_bytes'] / 1e6:.1f} MB, pip check ok"
         step("installed footprint and dependency consistency", footprint)
 
+        def locate():
+            found = shutil.which("stackparity", path=env["PATH"])
+            if not found or Path(found).resolve() != sp.resolve():
+                raise RuntimeError(f"PATH resolved stackparity to {found!r}; expected {sp}")
+            if os.name == "nt":
+                paths = run(["where.exe", "stackparity"], cwd=work, env=env).stdout.splitlines()
+                if Path(paths[0]).resolve() != sp.resolve():
+                    raise RuntimeError(f"where.exe listed {paths!r}; expected {sp} first")
+            return found
+        launcher = step("find the installed command on PATH", locate)
+
         def version():
+            expected = run([py, "-c", "from importlib.metadata import version; print(version('stackparity'))"], env=env).stdout.strip()
             t = time.perf_counter()
-            out = run([sp, "--version"], env=env).stdout.strip()
+            out = run([launcher, "--version"], cwd=work, env=env).stdout.strip()
             facts["cold_start_seconds"] = round(time.perf_counter() - t, 2)
-            if not re.match(r"stackparity \d", out):
-                raise RuntimeError(out)
+            if out != f"stackparity {expected}":
+                raise RuntimeError(f"Expected 'stackparity {expected}', got {out!r}")
             return out
-        step("entry point and --version", version)
+        step("--version matches the installed distribution", version)
         step("doctor", lambda: json.loads(run([sp, "doctor", "--json"], env=env).stdout).get("version") or "ok")
 
         def make_repo():
@@ -210,6 +222,9 @@ def main() -> int:
                 while True:  # the server (a separate process) must exit and release the port shortly after its launcher is gone
                     try:
                         with socket.socket() as s:
+                            if os.name != "nt":
+                                # Match the server's bind behavior while its closed connections are in TIME_WAIT.
+                                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                             s.bind(("127.0.0.1", port))
                         break
                     except OSError:

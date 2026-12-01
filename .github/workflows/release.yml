@@ -29,10 +29,6 @@ jobs:
           uv run --python .venv stackparity scan . --offline --no-ai --format sarif --out stackparity-self.sarif
       - name: Build distribution artifacts (wheel + sdist)
         run: uv build
-      - name: Verify the installed wheel including the dashboard
-        run: |
-          wheel=(dist/*.whl)
-          uv run --python .venv python scripts/verify_installed_wheel.py --wheel "${wheel[0]}" --dashboard
       - uses: actions/upload-artifact@v4
         with:
           name: dist-artifacts
@@ -40,8 +36,31 @@ jobs:
             dist/
             stackparity-self.sarif
 
-  publish-pypi:
+  verify-install:
     needs: verify-and-build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+        python-version: ["3.11", "3.12"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-artifacts
+          path: release
+      - name: Verify the installed wheel including the dashboard
+        shell: bash
+        run: |
+          wheel=(release/dist/*.whl)
+          python scripts/verify_installed_wheel.py --wheel "${wheel[0]}" --dashboard
+
+  publish-pypi:
+    needs: verify-install
     runs-on: ubuntu-latest
     environment:
       name: pypi
