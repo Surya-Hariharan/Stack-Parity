@@ -1,150 +1,125 @@
 # StackParity
 
-StackParity is a local-first software supply-chain security tool. It inventories dependencies, correlates known vulnerabilities, detects selected non-CVE risks, and helps you review and validate remediations before applying them or opening a pull request.
+## Find the risk. See the fix. Decide what ships.
 
-Scans are read-only. Remediations require explicit approval, and pull requests are never merged automatically.
+[![PyPI](https://img.shields.io/pypi/v/stackparity?style=for-the-badge&color=7c3aed&label=PyPI)](https://pypi.org/project/stackparity/)
+[![GitHub release](https://img.shields.io/github/v/release/Surya-Hariharan/Stack-Parity?style=for-the-badge&color=0284c7&label=Release)](https://github.com/Surya-Hariharan/Stack-Parity/releases/latest)
+[![Cross-platform CI](https://github.com/Surya-Hariharan/Stack-Parity/actions/workflows/ci.yml/badge.svg)](https://github.com/Surya-Hariharan/Stack-Parity/actions/workflows/ci.yml)
+[![Apache 2.0 license](https://img.shields.io/badge/License-Apache_2.0-0f766e?style=for-the-badge)](https://github.com/Surya-Hariharan/Stack-Parity/blob/main/LICENSE)
 
-## Capabilities
+**A security alert is easy to file. The work starts when someone has to trace it through the dependency tree, decide what to change, and check that the fix is safe.**
 
-- Generates and validates CycloneDX software bills of materials (SBOMs).
-- Builds dependency graphs and identifies known vulnerabilities using OSV; deep scans can also consult NVD, CISA KEV, and package registries.
-- Detects selected non-CVE risks, including suspicious dependency changes, source-code patterns, and infrastructure or CI configuration issues.
-- Reports analysis coverage and limitations, so skipped or incomplete checks are not presented as clean results.
-- Proposes dependency and source/configuration changes with evidence, compatibility notes, and reviewable diffs.
-- Validates approved changes in a temporary Git worktree. Writing changes to your checkout and publishing a pull request each require explicit authorization.
-- Provides a CLI and an optional dashboard that use the same scan and remediation records.
+StackParity brings that review into your terminal. Point it at a project to inventory dependencies, identify known vulnerabilities and selected code or configuration risks, and review proposed fixes as diffs. Approve the changes you want to validate, then decide whether to apply them. Open the localhost dashboard when you want to explore the evidence.
 
-Coverage varies by ecosystem and input files. Check the [support matrix](docs/public/support-matrix.md) before relying on a particular analysis.
+[**Try it**](#try-it) · [**See the workflow**](#how-it-works) · [**See what it scans**](#what-stackparity-can-see) · [**Read the release notes**](https://github.com/Surya-Hariharan/Stack-Parity/releases/latest)
 
-## Requirements
+![StackParity remediation dashboard showing reviewable fixes from an offline scan of the Harbor API demo](https://raw.githubusercontent.com/Surya-Hariharan/Stack-Parity/main/docs/public/images/dashboard-remediation.png)
 
-- Python 3.11 or later.
-- Git for cloning repositories and applying fixes through a temporary worktree. A plain folder can be scanned without Git.
-- Node.js and npm are only needed to build the dashboard from source.
-- Optional: Docker to run project tests during remediation validation.
-- Optional: GitHub CLI (`gh`) to publish pull requests.
-- Optional scanners and integrations, such as Syft, Trivy, or Semgrep, can extend analysis; they are not required for the built-in scan workflow.
+*StackParity 1.0.0 reviewing a real offline scan of a sample project. The dashboard reads the same records as the CLI.*
 
-## Installation
+## Try it
 
-When a StackParity release is available from your configured Python package index, install it with an isolated tool installer:
+Install with Python 3.11 or newer on Windows, macOS, or Linux. The package bundles the frontend and dashboard server.
 
 ```bash
 pipx install stackparity
-# or
-uv tool install stackparity
-```
-
-The installer resolves the Python dependencies declared in the wheel, including the dashboard server. The wheel also contains the compiled frontend.
-
-In a new PowerShell window, verify that the command is on PATH and reports the installed version:
-
-```powershell
-where.exe stackparity
 stackparity --version
+stackparity run "/path/to/project"
 ```
 
-`where.exe` lists the executable path. PowerShell uses `where` as an alias for `Where-Object`. On macOS and Linux, use `command -v stackparity`. If PowerShell cannot find a pipx install, run `pipx ensurepath` and open a new terminal.
+Use your project’s directory or omit the path to scan the current folder. The guided workflow asks whether to open the browser after the run.
 
-For development from a source checkout:
+<details>
+<summary><strong>Other installers and PATH checks</strong></summary>
 
 ```bash
-python -m venv .venv
-# Windows PowerShell:
-.\.venv\Scripts\Activate.ps1
-# macOS/Linux:
-# source .venv/bin/activate
+uv tool install stackparity
+# Or install into an active virtual environment
+python -m pip install stackparity
+```
 
-python -m pip install --upgrade pip
-npm --prefix frontend ci
+On Windows, run `where.exe stackparity`. On macOS or Linux, run `command -v stackparity`. If a pipx install is missing from PATH, run `pipx ensurepath` and open a new terminal.
+
+</details>
+
+## How it works
+
+```mermaid
+flowchart LR
+    Scan["Scan the project"] --> Review["Review findings and diffs"]
+    Review --> Choice{"Approve fixes?"}
+    Choice -->|Yes| Validate["Validate in a Git worktree"]
+    Validate --> Apply["Confirm before applying"]
+    Choice -->|Skip| Summary["Summarize the run"]
+    Apply --> Summary
+    Summary --> Dashboard{"Open dashboard?"}
+    Dashboard -->|Yes| Local["View on localhost"]
+    Dashboard -->|No| Finish["Exit"]
+    classDef inspect fill:#075985,color:#fff,stroke:#38bdf8
+    classDef decision fill:#5b21b6,color:#fff,stroke:#a78bfa
+    classDef output fill:#0f5b4e,color:#fff,stroke:#34d399
+    class Scan,Review,Validate,Apply inspect
+    class Choice,Dashboard decision
+    class Summary,Local,Finish output
+```
+
+| What you want to know | What you get |
+| --- | --- |
+| **Where did this dependency come from?** | Trace paths through the dependency graph and export a CycloneDX SBOM. |
+| **What should I change?** | Review evidence, compatibility notes, and exact diffs for supported fixes. |
+| **What can I approve with confidence?** | Validate approved changes in a temporary Git worktree. Applying them to the checkout and publishing a pull request each require explicit confirmation. |
+| **What did the scan miss?** | Coverage shows which checks completed, failed, or were skipped. |
+
+## What StackParity can see
+
+- **Dependencies.** Reads supported manifests and lockfiles for npm, Python, Java, Go, Rust, PHP, and .NET. Online scans query OSV, and deep mode adds NVD, CISA KEV, and registry lookups.
+- **Code and configuration.** Detects selected source patterns, suspicious dependency changes, and risks in containers, infrastructure, and CI configuration.
+- **Offline projects.** Add `--offline` to use local inventory and rules without network lookups. Advisory sources that were skipped show as **not assessed**. The default workflow needs no LLM API key.
+
+Input formats and available checks vary by ecosystem. A plain folder can be scanned without Git. Applying fixes locally requires a Git repository with at least one commit. See the [support matrix](https://github.com/Surya-Hariharan/Stack-Parity/blob/main/docs/public/support-matrix.md) and [security and AI notes](https://github.com/Surya-Hariharan/Stack-Parity/blob/main/docs/public/security-and-ai.md).
+
+<details>
+<summary><strong>Individual commands and CI</strong></summary>
+
+```bash
+stackparity scan . --offline
+stackparity findings --severity critical,high
+stackparity fix --interactive
+stackparity fix --apply
+stackparity dashboard
+```
+
+`fix --apply` validates approved changes in a worktree. Add `--to-working-tree` to request application to your checkout, or use `stackparity pr` to review and publish a pull request with authenticated GitHub CLI access.
+
+In CI, use a non-interactive policy gate and export SARIF.
+
+```bash
+stackparity scan --non-interactive --policy default --require-complete --format sarif --out stackparity.sarif
+```
+
+The policy gate returns `0` when it passes, `1` when it fails, and `2` for errors or incomplete coverage with `--require-complete`. An interrupted run returns `130`.
+
+</details>
+
+<details>
+<summary><strong>Build from source</strong></summary>
+
+In an active Python virtual environment, build the bundled frontend with Node.js and npm before installing the development dependencies.
+
+```bash
+npm --prefix frontend ci --ignore-scripts
 npm --prefix frontend run build
 python -m pip install ".[dev]"
 ```
 
-The npm commands build the browser dashboard assets before packaging the source checkout. Published packages bundle those assets and the dashboard server. For development and test conventions, see [Contributing](CONTRIBUTING.md).
+See the [contributing guide](https://github.com/Surya-Hariharan/Stack-Parity/blob/main/CONTRIBUTING.md) for local development and testing.
 
-## Quick start
-
-Run the guided workflow from any terminal:
-
-```bash
-stackparity run "/path/to/project"
-```
-
-StackParity scans the directory, presents fix candidates, and validates approved changes in a temporary Git worktree. Confirm the final diff to write the fixes to your checkout. After the summary, answer **Yes** to view the saved results at a localhost URL, or **No** to exit. Local application requires a Git repository with at least one commit. Omit the path to scan the current directory.
-
-Run individual steps from the repository you want to inspect:
-
-```bash
-stackparity doctor
-stackparity scan
-stackparity findings --severity critical,high
-stackparity inspect VULN-001
-stackparity fix --interactive
-stackparity fix --apply
-```
-
-`fix --interactive` records your decisions. `fix --apply` validates approved changes in an isolated worktree; it does not modify your checkout. To apply validated changes to your checkout, use:
-
-```bash
-stackparity fix --apply --to-working-tree
-```
-
-Opening a pull request is a separate, explicitly authorized operation:
-
-```bash
-stackparity pr
-```
-
-StackParity uses your Git configuration and GitHub CLI authentication for publishing. It displays the proposed PR and asks before pushing and opening it. It never merges.
-
-For command-specific options, see the [CLI reference](docs/public/cli-reference.md).
-
-## Scanning modes and data
-
-- `stackparity scan --deep` enables additional advisory and registry lookups and always performs a fresh scan.
-- `stackparity scan --offline` disables network access. Vulnerability sources that were not queried are reported as **not assessed**, not as having no vulnerabilities.
-- `stackparity scan --no-ai` disables optional LLM reasoning; AI is off by default. `--ai` requires a configured provider key.
-- Scan results, reports, SBOMs, and temporary workspaces are stored under `~/.stackparity` by default. Set `STACKPARITY_HOME` to use another application directory.
-
-Online checks may send package names and versions to the selected advisory or registry services. Enabling AI may send relevant finding context to the configured model provider. Review the [security model and AI notes](docs/public/security-and-ai.md) before enabling network services or AI for sensitive repositories.
-
-## CI
-
-Use non-interactive mode for automation. A missing prompt response is never treated as approval:
-
-```bash
-stackparity scan --non-interactive --policy default --require-complete \
-  --format sarif --out stackparity.sarif
-```
-
-| Exit code | Meaning |
-|---|---|
-| `0` | Scan completed and the policy gate passed. |
-| `1` | Policy gate failed, validation failed, or there was nothing approved to publish. |
-| `2` | Usage, configuration, or execution error; or incomplete coverage with `--require-complete`. |
-| `130` | Interrupted. |
-
-## Dashboard
-
-Open the dashboard for a saved scan:
-
-```bash
-stackparity dashboard
-```
-
-The dashboard binds to `127.0.0.1` and uses the same scan and approval records as the CLI. Keep the application data directory private; it may contain findings, reports, and source excerpts. Do not expose the dashboard to an untrusted network.
+</details>
 
 ## Documentation
 
-- [CLI reference](docs/public/cli-reference.md)
-- [Configuration](docs/public/configuration.md)
-- [Architecture](docs/public/architecture.md)
-- [Supported ecosystems](docs/public/support-matrix.md)
-- [Remediation and pull requests](docs/public/remediation-and-prs.md)
-- [Security model and responsible AI](docs/public/security-and-ai.md)
-- [Non-CVE detection](docs/public/non-cve-detection.md)
-- [Scanners and plugins](docs/public/plugins.md)
-- [API and data contracts](docs/public/api-contracts.md)
-
-For vulnerability reporting instructions, see [SECURITY.md](SECURITY.md).
+| Topic | Reference |
+| --- | --- |
+| Use StackParity | [CLI reference](https://github.com/Surya-Hariharan/Stack-Parity/blob/main/docs/public/cli-reference.md) · [Configuration](https://github.com/Surya-Hariharan/Stack-Parity/blob/main/docs/public/configuration.md) · [Remediation and pull requests](https://github.com/Surya-Hariharan/Stack-Parity/blob/main/docs/public/remediation-and-prs.md) |
+| Understand the engine | [Architecture](https://github.com/Surya-Hariharan/Stack-Parity/blob/main/docs/public/architecture.md) · [Non-CVE detection](https://github.com/Surya-Hariharan/Stack-Parity/blob/main/docs/public/non-cve-detection.md) · [Scanners and plugins](https://github.com/Surya-Hariharan/Stack-Parity/blob/main/docs/public/plugins.md) · [API and data contracts](https://github.com/Surya-Hariharan/Stack-Parity/blob/main/docs/public/api-contracts.md) |
+| Follow the project | [Changelog](https://github.com/Surya-Hariharan/Stack-Parity/blob/main/CHANGELOG.md) · [Report a bug](https://github.com/Surya-Hariharan/Stack-Parity/issues) · [Report a vulnerability](https://github.com/Surya-Hariharan/Stack-Parity/blob/main/SECURITY.md) |

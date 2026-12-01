@@ -1,0 +1,14 @@
+# Changelog
+
+## [1.0.0](https://github.com/Surya-Hariharan/Stack-Parity/releases/tag/v1.0.0) (2026-12-01)
+
+First stable release. StackParity combines local supply-chain scanning, approval-gated remediation, and a bundled localhost dashboard.
+
+### Added
+
+- One guided CLI workflow to scan a project, review proposed changes, validate approved fixes in a temporary Git worktree, and optionally open the saved results in the browser.
+- Dependency discovery from supported manifests and lockfiles, dependency path tracing, OSV advisory matching, and CycloneDX SBOM export.
+- Built-in checks for selected source, container, infrastructure, and CI risks, with evidence and remediation diffs where supported.
+- Offline scanning with explicit advisory coverage, plus optional deeper online advisory and registry checks.
+- A bundled dashboard for reviewing real scan records, dependency graphs, findings, approvals, and available exports.
+- Non-interactive policy gates and SARIF exports for CI.
