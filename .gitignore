@@ -34,6 +34,7 @@ build/
 src/stackparity/web_dist/
 frontend/dist/
 frontend/.vite/
+frontend/test-results/
 *.tsbuildinfo
 
 # Python caches and virtual environments

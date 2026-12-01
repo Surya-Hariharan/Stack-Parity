@@ -33,7 +33,7 @@ export function PipelinePage({ scan, tokens }: { scan: ScanResult; tokens: Theme
         <KpiCard label="Files Analysed" value={totals.files_analysed} accent={textPrimary} tokens={tokens} />
         <KpiCard
           label="Pipeline Findings"
-          value={findings.length}
+          value={scan.view.counts.pipeline}
           accent={isLight ? "text-sky-600" : "text-sky-400"}
           tokens={tokens}
         />
@@ -75,7 +75,7 @@ export function PipelinePage({ scan, tokens }: { scan: ScanResult; tokens: Theme
           >
             {filtered.length === 0 ? (
               <div className={`p-6 text-center text-xs ${textMuted}`}>
-                No CI/CD pipeline or container findings detected.
+                {findings.length ? "No pipeline findings match this filter." : "No CI/CD pipeline or container findings recorded."}
               </div>
             ) : (
               filtered.map((pf, idx) => {

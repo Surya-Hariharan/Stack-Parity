@@ -50,7 +50,7 @@ export function DiagnosticsPage({ scan, tokens }: { scan: ScanResult; tokens: Th
             row(`sbom-${i}`, `SBOM: ${a.scanner}`, a.ok ? "Succeeded" : "Failed", a.error)
           )}
           {Object.entries(scan.scanner_status ?? {}).map(([name, s]) =>
-            row(name, name, humanize(s.status, "Unrecorded"), s.error || s.reason || `${s.findings ?? 0} finding(s)`)
+            row(name, name, humanize(s.status, "Unrecorded"), s.error || s.reason || (s.findings == null ? null : `${s.findings} finding(s)`))
           )}
         </>
       )}

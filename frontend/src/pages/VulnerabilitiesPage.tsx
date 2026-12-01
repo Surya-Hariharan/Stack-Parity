@@ -27,10 +27,10 @@ export function VulnerabilitiesPage({
 
   const severities = useMemo(() => {
     const present = Array.from(new Set(vulns.map((v) => (v.severity || "UNKNOWN").toUpperCase())));
-    const order = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN"];
+    const order = scan.view.severity.map(({ severity }) => severity);
     const sorted = present.sort((a, b) => order.indexOf(a) - order.indexOf(b));
     return ["ALL", ...sorted];
-  }, [vulns]);
+  }, [vulns, scan.view.severity]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

@@ -100,7 +100,7 @@ export function SbomPage({ scan, tokens }: { scan: ScanResult; tokens: ThemeToke
                     <td className={`px-4 py-2.5 ${textMuted}`}>{c.ecosystem || c.purl_type || "N/A"}</td>
                     <td className={`px-4 py-2.5 font-mono ${textMuted}`}>{c.service_dir || "."}</td>
                     <td className={`px-4 py-2.5 ${textSecondary}`}>{lic}</td>
-                    <td className={`px-4 py-2.5 ${textMuted}`}>{humanize(c.scope, "Required")}</td>
+                    <td className={`px-4 py-2.5 ${textMuted}`}>{humanize(c.scope, "Unrecorded")}</td>
                     <td
                       className={`px-4 py-2.5 font-mono ${
                         integ === "verified"

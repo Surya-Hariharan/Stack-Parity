@@ -64,13 +64,13 @@ export function GraphPage({ scan, tokens }: { scan: ScanResult; tokens: ThemeTok
       <div className="shrink-0 grid grid-cols-2 md:grid-cols-4 gap-3">
         <KpiCard
           label="Graph Nodes"
-          value={nodes.length}
+          value={scan.view.counts.graph_nodes}
           accent={isLight ? "text-sky-600" : "text-sky-400"}
           tokens={tokens}
         />
         <KpiCard
           label="Dependency Edges"
-          value={edges.length}
+          value={scan.view.counts.graph_edges}
           accent={isLight ? "text-indigo-600" : "text-indigo-400"}
           tokens={tokens}
         />

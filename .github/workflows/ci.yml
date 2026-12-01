@@ -50,6 +50,12 @@ jobs:
           python -m pip wheel --no-deps . -w dist
           wheel=(dist/*.whl)
           python scripts/verify_installed_wheel.py --wheel "${wheel[0]}" --dashboard
+          python -m pip install "${wheel[0]}"
+      - name: Verify the dashboard in Chromium against the installed wheel
+        working-directory: frontend
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:e2e
       - uses: actions/upload-artifact@v4
         with:
           name: ci-wheel

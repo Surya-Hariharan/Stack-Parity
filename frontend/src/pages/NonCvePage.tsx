@@ -134,7 +134,7 @@ export function NonCvePage({ scan, tokens }: { scan: ScanResult; tokens: ThemeTo
                 </div>
                 <div>
                   <div className={`text-[11px] ${textMuted}`}>Evidence class · confidence</div>
-                  <div className={`mt-0.5 ${textSecondary}`}>{humanize(active.classification.toLowerCase())} · {humanize(active.confidence.toLowerCase())}</div>
+                  <div className={`mt-0.5 ${textSecondary}`}>{humanize(active.classification?.toLowerCase(), "Unrecorded")} · {humanize(active.confidence?.toLowerCase(), "Unrecorded")}</div>
                 </div>
               </div>
 

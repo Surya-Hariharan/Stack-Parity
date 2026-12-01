@@ -12,13 +12,18 @@ export function useScanSync() {
   const [error, setError] = useState("");
   const [moreHistory, setMoreHistory] = useState(false);
   const selected = useRef(new URLSearchParams(location.search).get("scan"));
+  const requestedScan = useRef<string | null>(null);
   const generation = useRef(0);
+  const historyGeneration = useRef(0);
   const wsRef = useRef<WebSocket | null>(null);
 
   const loadScan = useCallback(async (scanId: string) => {
     const t0 = performance.now();
     const request = ++generation.current;
-    selected.current = scanId;
+    requestedScan.current = scanId;
+    setActiveId(scanId);
+    setScan(current => current?.repo.scan_id === scanId ? current : null);
+    setError("");
     setLoading(true);
     try {
       const res = await fetch(`/api/scans/${encodeURIComponent(scanId)}`);
@@ -37,29 +42,36 @@ export function useScanSync() {
     } catch (err) {
       if (request === generation.current) {
         setError(String(err));
-        setScan((current) => (current?.repo.scan_id === scanId ? current : null));
-        setActiveId(scanId);
+        setScan(null);
       }
     } finally {
       if (request === generation.current) setLoading(false);
     }
   }, []);
 
+  const selectScan = useCallback((scanId: string) => {
+    selected.current = scanId;
+    return loadScan(scanId);
+  }, [loadScan]);
+
   const refreshList = useCallback(async () => {
     const t0 = performance.now();
+    const revision = historyGeneration.current;
     try {
       const res = await fetch("/api/scans?limit=25");
       if (!res.ok) throw new Error("History unavailable (" + res.status + ")");
       {
         const payload = await res.json();
         const list: ScanListItem[] = payload.scans || [];
-        setScans(list);
-        setMoreHistory(list.length === 25);
-        setLatencyMs(Number((performance.now() - t0).toFixed(2)));
+        if (revision === historyGeneration.current) {
+          setScans(list);
+          setMoreHistory(list.length === 25);
+          setLatencyMs(Number((performance.now() - t0).toFixed(2)));
+        }
         return list;
       }
     } catch (err) {
-      setError(String(err));
+      if (revision === historyGeneration.current) setError(String(err));
     }
     return [];
   }, []);
@@ -86,7 +98,7 @@ export function useScanSync() {
         const detail = await res.json().catch(() => null);
         return String(detail?.error || `Request failed (${res.status})`);
       }
-      await loadScan(activeId);
+      if (requestedScan.current === activeId) await loadScan(activeId);
       return null;
     },
     [activeId, loadScan]
@@ -103,7 +115,7 @@ export function useScanSync() {
         body: JSON.stringify({ ...options, ...confirm }),
       });
       const data = await res.json().catch(() => ({ error: `Request failed (${res.status})` }));
-      await loadScan(activeId);
+      if (requestedScan.current === activeId) await loadScan(activeId);
       return { ok: res.ok, data };
     },
     [activeId, loadScan]
@@ -113,15 +125,24 @@ export function useScanSync() {
     let mounted = true;
     let retryTimer: number | undefined;
     let backoff = 1000;
+    let socketHasSnapshot = false;
+
+    const syncLatest = async (latestId: string | null) => {
+      const id = selected.current || latestId;
+      if (id) {
+        await loadScan(id);
+      } else {
+        generation.current++;
+        requestedScan.current = null;
+        setActiveId(null);
+        setScan(null);
+        setLoading(false);
+      }
+    };
 
     (async () => {
       const list = await refreshList();
-      if (!mounted) return;
-      if (selected.current || list.length > 0) {
-        await loadScan(selected.current || list[0].scan_id);
-      } else {
-        setLoading(false);
-      }
+      if (mounted && !socketHasSnapshot && !requestedScan.current) await syncLatest(list[0]?.scan_id ?? null);
     })();
 
     const connectWs = () => {
@@ -150,14 +171,14 @@ export function useScanSync() {
         if (!mounted) return;
         try {
           const msg = JSON.parse(ev.data);
-          if (msg.type === "db_updated") {
+          if (msg.type === "connected" || msg.type === "db_updated") {
+            socketHasSnapshot = true;
             if (Array.isArray(msg.scans)) {
+              historyGeneration.current++;
               setScans(msg.scans);
               setMoreHistory(msg.scans.length === 25);
             }
-            if (msg.latest_scan_id) {
-              await loadScan(selected.current || msg.latest_scan_id);
-            }
+            await syncLatest(msg.latest_scan_id ?? null);
           }
         } catch {
           // ignore malformed frames
@@ -174,5 +195,5 @@ export function useScanSync() {
     };
   }, [loadScan, refreshList]);
 
-  return { olderScans, moreHistory, error, scans, activeId, scan, loading, syncState, latencyMs, loadScan, refreshList, submitDecision, runRemediation };
+  return { olderScans, moreHistory, error, scans, activeId, scan, loading, syncState, latencyMs, selectScan, loadScan, submitDecision, runRemediation };
 }

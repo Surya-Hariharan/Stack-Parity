@@ -384,10 +384,11 @@ async def ws_sync(websocket: WebSocket) -> None:
     db_path = get_settings().db_path
     last_mtime = _db_mtime_ns(db_path)
     try:
-        recent = _list_scans(limit=1)
+        recent = _list_scans(limit=25)
         await websocket.send_text(json.dumps({
             "type": "connected",
             "latest_scan_id": recent[0]["scan_id"] if recent else None,
+            "scans": recent,
         }))
         while True:
             try:

@@ -14,7 +14,7 @@ import { VulnerabilitiesPage } from "./pages/VulnerabilitiesPage";
 import type { Vulnerability } from "./types";
 
 export default function App() {
-  const { olderScans, moreHistory, error, scans, activeId, scan, loading, syncState, latencyMs, loadScan, submitDecision, runRemediation } = useScanSync();
+  const { olderScans, moreHistory, error, scans, activeId, scan, loading, syncState, latencyMs, selectScan, loadScan, submitDecision, runRemediation } = useScanSync();
   const [theme, setTheme] = useState<Theme>(() => {
     try {
       return localStorage.getItem("sp-theme") === "light" ? "light" : "dark";
@@ -60,7 +60,7 @@ export default function App() {
       olderScans={moreHistory ? olderScans : undefined}
       scans={scans}
       activeId={activeId}
-      onSelectScan={loadScan}
+      onSelectScan={selectScan}
       navItems={navItems}
       activeTab={tab}
       onSelectTab={setTab}

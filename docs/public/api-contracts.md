@@ -16,7 +16,7 @@ The dashboard is a client of the same engine, database and remediation lifecycle
 | `POST /api/scans/{id}/remediation-actions/validate` | `{run_tests?}`: validate the approved changes in a temporary worktree; returns status, tests, rescan, diff. |
 | `POST /api/scans/{id}/remediation-actions/publish` | `{confirm: "publish", run_tests?}`: validate, push and open a GitHub PR. `409` without a GitHub remote and an authenticated `gh`. |
 | `GET /api/scans/{id}/remediation/{item}/preview` | Pull request draft |
-| `/ws/sync` | Same-origin notifications when history changes |
+| `/ws/sync` | Same-origin snapshots with `latest_scan_id` and the 25 most recent scans on connection and when the database changes. |
 
 ## `coverage`
 

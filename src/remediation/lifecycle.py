@@ -318,13 +318,20 @@ def choices_of(db, scan_id: str) -> dict[str, str]:
     return {k: v["choice"] for k, v in records(db, scan_id).items() if v.get("choice")}
 
 
-def _write(db, scan: dict, cand: Candidate, state: str, actor: str, reason: str, detail: Optional[dict] = None, binding: bool = True) -> None:
+def _write(db, scan: dict, cand: Candidate, state: str, actor: str, reason: str, detail: Optional[dict] = None, binding: bool = True,
+           expected: Optional[dict] = None) -> bool:
     root = repo_root_of(scan)
     rev = revision(root, [t["path"] for t in cand.targets if t.get("path")]) if binding else None
     repo_url = (scan.get("repo") or {}).get("url") or ""
     with db.connect() as c:
-        prev = c.execute("SELECT detail FROM remediation_state WHERE scan_id=? AND item_id=?", (scan["repo"]["scan_id"], cand.id)).fetchone()
-        merged = {**(json.loads(prev["detail"] or "{}") if prev else {}), **(detail or {})}
+        if expected is not None:
+            # A dashboard read must not invalidate a decision that changed while it inspected the files.
+            c.execute("BEGIN IMMEDIATE")
+        prev = c.execute("SELECT * FROM remediation_state WHERE scan_id=? AND item_id=?", (scan["repo"]["scan_id"], cand.id)).fetchone()
+        previous_detail = json.loads(prev["detail"] or "{}") if prev else {}
+        if expected is not None and (prev is None or {**dict(prev), "detail": previous_detail} != expected):
+            return False
+        merged = {**previous_detail, **(detail or {})}
         history = merged.get("history") or []
         history.append({"at": _now(), "state": state, "actor": actor, "reason": reason})
         merged["history"] = history[-50:]
@@ -336,17 +343,21 @@ def _write(db, scan: dict, cand: Candidate, state: str, actor: str, reason: str,
                    json.dumps(merged, default=str)))
     from storage.memory import Memory
     Memory(db).audit(repo_url, actor, f"remediation_{state}", f"{cand.id}: {cand.title}"[:300], reason[:1000])
+    return True
+
+
+def _record_status(rec: Optional[dict]) -> dict:
+    rec = rec or {}
+    return {"state": rec.get("state", "proposed"), "stale": False, "reason": rec.get("reason") or "", "actor": rec.get("actor"),
+            "updated_at": rec.get("updated_at"), "detail": rec.get("detail") or {}}
 
 
 def status(db, scan: dict, cand: Candidate, rec: Optional[dict] = None) -> dict:
     """Current state of ``cand``; invalidates (and persists the invalidation of) approvals whose patch or files changed."""
     if rec is None:
         rec = records(db, scan["repo"]["scan_id"]).get(cand.id)
-    if not rec:
-        return {"state": "proposed", "stale": False, "reason": "", "actor": None, "updated_at": None, "detail": {}}
-    out = {"state": rec["state"], "stale": False, "reason": rec.get("reason") or "", "actor": rec.get("actor"),
-           "updated_at": rec.get("updated_at"), "detail": rec.get("detail") or {}}
-    if rec["state"] in BOUND:
+    out = _record_status(rec)
+    if rec and rec["state"] in BOUND:
         why = ""
         approved_at = (rec.get("detail") or {}).get("approved_at")
         if not cand.diff or cand.manual:
@@ -361,7 +372,11 @@ def status(db, scan: dict, cand: Candidate, rec: Optional[dict] = None) -> dict:
             why = f"it expired (approvals are valid for {approval_ttl_seconds() // 3600} hours)"
         if why:
             reason = f"Approval invalidated: {why}. Review it again."
-            _write(db, scan, cand, "pending_review", "stackparity", reason, binding=False)
+            if not _write(db, scan, cand, "pending_review", "stackparity", reason, binding=False, expected=rec):
+                latest = _record_status(records(db, scan["repo"]["scan_id"]).get(cand.id))
+                if latest["state"] in BOUND:
+                    latest.update(state="pending_review", stale=True, reason="Remediation state changed during review. Refresh and try again.")
+                return latest
             out.update(state="pending_review", stale=True, reason=reason)
     return out
 

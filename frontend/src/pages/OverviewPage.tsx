@@ -7,8 +7,9 @@ const SEV_META: Array<{ key: string; label: string; color: string; gradient: str
   { key: "CRITICAL", label: "Critical", color: "#F43F5E", gradient: "linear-gradient(90deg, #E11D48, #FB7185)" },
   { key: "HIGH", label: "High", color: "#FB923C", gradient: "linear-gradient(90deg, #EA580C, #FDBA74)" },
   { key: "MEDIUM", label: "Medium", color: "#FACC15", gradient: "linear-gradient(90deg, #CA8A04, #FDE047)" },
-  { key: "UNKNOWN", label: "Unknown", color: "#94A3B8", gradient: "#94A3B8" },
   { key: "LOW", label: "Low", color: "#38BDF8", gradient: "linear-gradient(90deg, #0284C7, #7DD3FC)" },
+  { key: "INFO", label: "Informational", color: "#CBD5E1", gradient: "#CBD5E1" },
+  { key: "UNKNOWN", label: "Unknown", color: "#94A3B8", gradient: "#94A3B8" },
 ];
 
 // Cohesive Slate / Indigo / Cyan / Teal palette
@@ -16,7 +17,8 @@ const ECO_COLORS = ["#6366F1", "#38BDF8", "#14B8A6", "#818CF8", "#0EA5E9", "#647
 
 export function OverviewPage({ scan, tokens }: { scan: ScanResult; tokens: ThemeTokens }) {
   const { counts, coverage, exposure, top_findings: topFindings, severity, ecosystems } = scan.view;
-  const assessed = coverage.vulnerability.state !== "not_assessed";
+  const hasAdvisoryData = coverage.vulnerability.state !== "not_assessed" || counts.vulnerabilities > 0;
+  const advisoryCount = (count: number) => hasAdvisoryData ? count : "n/a";
   const bySeverity = Object.fromEntries(severity.map((row) => [row.severity, row]));
   const maxCount = Math.max(...severity.map((row) => row.count), 1);
   const sevRows = SEV_META.map((m) => ({
@@ -38,16 +40,16 @@ export function OverviewPage({ scan, tokens }: { scan: ScanResult; tokens: Theme
   return (
     <div className="h-full flex flex-col gap-3">
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3 shrink-0">
-        <KpiCard label="Advisory Findings" value={assessed ? counts.vulnerabilities : "n/a"} accent={textPrimary} tokens={tokens} />
+        <KpiCard label="Advisory Findings" value={advisoryCount(counts.vulnerabilities)} accent={textPrimary} tokens={tokens} />
         <KpiCard
           label="Critical CVEs"
-          value={assessed ? bySeverity.CRITICAL?.count ?? 0 : "n/a"}
+          value={advisoryCount(bySeverity.CRITICAL?.count ?? 0)}
           accent={isLight ? "text-rose-600" : "text-rose-400"}
           tokens={tokens}
         />
         <KpiCard
           label="High CVEs"
-          value={assessed ? bySeverity.HIGH?.count ?? 0 : "n/a"}
+          value={advisoryCount(bySeverity.HIGH?.count ?? 0)}
           accent={isLight ? "text-orange-600" : "text-orange-400"}
           tokens={tokens}
         />
@@ -58,7 +60,7 @@ export function OverviewPage({ scan, tokens }: { scan: ScanResult; tokens: Theme
           tokens={tokens}
         />
         <KpiCard
-          label="Fix Proposals"
+          label="Dependency Proposals"
           value={counts.remediations}
           accent={isLight ? "text-teal-600" : "text-teal-400"}
           tokens={tokens}
@@ -85,7 +87,7 @@ export function OverviewPage({ scan, tokens }: { scan: ScanResult; tokens: Theme
               <h3 className={`text-xs font-semibold uppercase tracking-wider ${textSecondary}`}>
                 Severity Distribution
               </h3>
-              <span className={`text-[11px] font-mono tabular-nums ${textMuted}`}>{assessed ? `${counts.vulnerabilities} total` : "not assessed"}</span>
+              <span className={`text-[11px] font-mono tabular-nums ${textMuted}`}>{hasAdvisoryData ? `${counts.vulnerabilities} recorded` : "not assessed"}</span>
             </div>
 
             {/* Segmented proportional progress bar */}
@@ -117,7 +119,7 @@ export function OverviewPage({ scan, tokens }: { scan: ScanResult; tokens: Theme
                       <span className={`font-medium ${textPrimary}`}>{row.label}</span>
                     </span>
                     <span className={`font-mono tabular-nums ${textMuted}`}>
-                      {row.count} · {row.pct}%
+                      {advisoryCount(row.count)}{hasAdvisoryData ? ` · ${row.pct}%` : ""}
                     </span>
                   </div>
                   <div
@@ -146,7 +148,7 @@ export function OverviewPage({ scan, tokens }: { scan: ScanResult; tokens: Theme
                 Priority Exposure & Posture
               </h3>
               <div className={`flex items-center gap-2 text-[11px] font-mono tabular-nums ${textMuted}`}>
-                <span>{assessed ? `${exposure.direct} direct · ${exposure.fixable} fixable · ${exposure.kev} KEV` : "not assessed"}</span>
+                <span>{hasAdvisoryData ? `${exposure.direct} direct · ${exposure.fixable} fixable · ${exposure.kev} KEV` : "not assessed"}</span>
               </div>
             </div>
 
@@ -157,7 +159,7 @@ export function OverviewPage({ scan, tokens }: { scan: ScanResult; tokens: Theme
             >
               {topFindings.length === 0 ? (
                 <div className={`h-full flex items-center justify-center text-xs ${textMuted}`}>
-                  {assessed ? "No known vulnerability found." : coverage.vulnerability.reason}
+                  {coverage.vulnerability.state === "assessed" ? "No known vulnerability found." : coverage.vulnerability.reason}
                 </div>
               ) : (
                 topFindings.map((v) => (

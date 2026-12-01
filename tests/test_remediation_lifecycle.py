@@ -127,6 +127,22 @@ def test_guided_run_scans_a_folder_without_git(tmp_path, monkeypatch, non_intera
         assert result.stdout.count("View insights in the dashboard?") == 1
 
 
+def test_stale_dashboard_read_cannot_overwrite_an_applied_fix(project):
+    db, scan = _scan(project)
+    candidate = next(c for c in _by_id(scan).values() if "yaml.safe_load" in c.diff)
+    lifecycle.decide(db, scan, candidate, "approved", "fixture")
+    run, files, error = lifecycle.validate_approved(db, scan, "fixture")
+    assert error is None
+    scan_id = scan["repo"]["scan_id"]
+    before_apply = lifecycle.records(db, scan_id)[candidate.id]
+
+    assert lifecycle.apply_to_working_tree(db, scan, run, *files, "fixture") == ["app.py"]
+    assert lifecycle.status(db, scan, candidate, before_apply)["state"] == "applied"
+    stored = lifecycle.records(db, scan_id)[candidate.id]
+    assert stored["state"] == "applied"
+    assert "pending_review" not in [event["state"] for event in stored["detail"]["history"]]
+
+
 def test_code_fix_rules_change_only_the_reported_line():
     (rule, text), = [x for x in code_fixes.propose("a.py", APP, 5) if x[0].key == "py-yaml-safe-load"]
     assert text.splitlines()[4] == "    return yaml.safe_load(data)"

@@ -18,25 +18,28 @@ export function ScanControls({ onComplete }: { onComplete: (id: string) => void 
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const started = useRef(false);
+  const requestGeneration = useRef(0);
   const busy = job?.status === "running" || job?.status === "cancelling";
   useEffect(() => {
     let mounted = true;
     let timer: number;
     async function poll() {
+      const revision = requestGeneration.current;
       try {
         const res = await fetch("/api/job");
         if (!res.ok) throw new Error("Job status unavailable");
         const state: Job = await res.json();
-        if (!mounted) return;
+        if (!mounted || revision !== requestGeneration.current) return;
         setJob(state);
         setError("");
-        if (state.status === "running" || state.status === "cancelling") started.current = true;
-        if (started.current && state.scan_id) {
+        if (state.status === "running" || state.status === "cancelling") {
+          started.current = true;
+        } else if (started.current) {
           started.current = false;
-          onComplete(state.scan_id);
+          if (state.scan_id) onComplete(state.scan_id);
         }
       } catch (err) {
-        if (mounted) setError(String(err));
+        if (mounted && revision === requestGeneration.current) setError(String(err));
       } finally {
         if (mounted) timer = window.setTimeout(poll, 1200);
       }
@@ -46,6 +49,7 @@ export function ScanControls({ onComplete }: { onComplete: (id: string) => void 
   }, [onComplete]);
 
   async function submit(method: "POST" | "DELETE") {
+    requestGeneration.current++;
     setPending(true);
     setError("");
     try {
@@ -53,10 +57,13 @@ export function ScanControls({ onComplete }: { onComplete: (id: string) => void 
         body: JSON.stringify(method === "POST" ? { target, offline, deep } : {}) });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Request failed");
-      started.current = method === "POST";
+      if (method === "POST") started.current = true;
       setJob(data);
     } catch (err) { setError(String(err)); }
-    finally { setPending(false); }
+    finally {
+      requestGeneration.current++;
+      setPending(false);
+    }
   }
   return <div className="text-xs space-y-2 px-1 mb-4">
     <form onSubmit={e => { e.preventDefault(); submit("POST"); }} className="grid gap-2">
