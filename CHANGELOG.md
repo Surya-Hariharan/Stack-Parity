@@ -2,6 +2,12 @@
 
 Release history for StackParity. For installation and usage, see the [README](README.md).
 
+## [1.0.2](https://github.com/Surya-Hariharan/Stack-Parity/releases/tag/v1.0.2) (2026-12-14)
+
+### Fixed
+
+- The 1.0.1 wheel omitted `stackparity/__main__.py` and `stackparity/pathfix.py`, so `python -m stackparity` and `ensure-path` did not work and `stackparity doctor` failed with `ModuleNotFoundError`. Both files are now packaged, and installed-wheel verification runs `doctor` (table output), `python -m stackparity` and `ensure-path --dry-run`. Use 1.0.2 instead of 1.0.1.
+
 ## [1.0.1](https://github.com/Surya-Hariharan/Stack-Parity/releases/tag/v1.0.1) (2026-12-14)
 
 ### Fixed

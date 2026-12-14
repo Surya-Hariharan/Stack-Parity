@@ -118,6 +118,17 @@ def main() -> int:
             return out
         step("--version matches the installed distribution", version)
         step("doctor", lambda: json.loads(run([sp, "doctor", "--json"], env=env).stdout).get("version") or "ok")
+        step("doctor (table output)", lambda: "ok" if "StackParity Doctor" in run([sp, "doctor"], cwd=work, env=env).stdout else (_ for _ in ()).throw(RuntimeError("no doctor table")))
+
+        def module_entry_point():
+            out = run([py, "-m", "stackparity", "--version"], cwd=work, env=env).stdout.strip()
+            if not out.startswith("stackparity "):
+                raise RuntimeError(f"python -m stackparity printed {out!r}")
+            check = run([py, "-m", "stackparity", "ensure-path", "--dry-run"], cwd=work, env=env, check=False)
+            if check.returncode not in (0, 1):
+                raise RuntimeError(f"ensure-path --dry-run exited {check.returncode}: {check.stderr[-500:]}")
+            return out
+        step("python -m stackparity and ensure-path --dry-run", module_entry_point)
 
         def make_repo():
             (repo / "k8s").mkdir(parents=True)
