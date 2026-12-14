@@ -30,5 +30,7 @@ def test_posix_add_is_idempotent(tmp_path, monkeypatch):
 
 
 def test_python_dash_m_entry_point():
-    out = subprocess.run([sys.executable, "-m", "stackparity", "--version"], capture_output=True, text=True, check=True).stdout
+    src = str(Path(pathfix.__file__).resolve().parent.parent)  # the subprocess must import the same copy as this test
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [src, os.environ.get("PYTHONPATH", "")]))}
+    out = subprocess.run([sys.executable, "-m", "stackparity", "--version"], capture_output=True, text=True, check=True, env=env).stdout
     assert out.startswith("stackparity ")
