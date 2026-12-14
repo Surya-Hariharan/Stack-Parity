@@ -22,9 +22,13 @@ def main() -> None:
     if sys.argv[1:] in (["--version"], ["-V"]):
         print(f"stackparity {stackparity.__version__}")
         return
+    if sys.argv[1:2] == ["ensure-path"]:  # standard library only: must work even when PATH or the engine is broken
+        from stackparity.pathfix import ensure_path
+
+        raise SystemExit(ensure_path(dry_run="--dry-run" in sys.argv[2:]))
     from cli.main import app
 
-    app()
+    app(prog_name="stackparity")
 
 if __name__ == "__main__":
     main()

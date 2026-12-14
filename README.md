@@ -47,9 +47,18 @@ stackparity run "/path/to/project"
 Use your project’s directory or omit the path to scan the current folder. The guided workflow asks whether to open the browser after the run.
 
 <details>
-<summary><strong>Check that StackParity is on PATH</strong></summary>
+<summary><strong><code>stackparity</code> is not recognized or command not found?</strong></summary>
 
-On Windows, run `where.exe stackparity`. On macOS or Linux, run `command -v stackparity`. If a pipx install is missing from PATH, run `pipx ensurepath` and open a new terminal.
+`pip` often installs the command into a folder that is not on your `PATH` (it warns "The script stackparity.exe is installed in … which is not on PATH"). Your install worked; only the shortcut is missing. Pick one:
+
+```bash
+python -m stackparity --version    # works immediately, no PATH change (use "py -m stackparity" if "python" is not found on Windows)
+python -m stackparity ensure-path  # adds the folder to your user PATH; then open a new terminal
+```
+
+`python -m stackparity <command>` accepts every command that `stackparity <command>` does. `ensure-path` changes only your user-level PATH, and `--dry-run` reports without changing anything. Installing with `pipx install stackparity` or `uv tool install stackparity` avoids the problem; if those are missing from PATH, run `pipx ensurepath` or `uv tool update-shell` and open a new terminal.
+
+To check manually, run `where.exe stackparity` on Windows or `command -v stackparity` on macOS and Linux.
 
 </details>
 

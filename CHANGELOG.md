@@ -2,7 +2,11 @@
 
 Release history for StackParity. For installation and usage, see the [README](README.md).
 
-## Unreleased
+## [1.0.1](https://github.com/Surya-Hariharan/Stack-Parity/releases/tag/v1.0.1) (2026-12-14)
+
+### Fixed
+
+- `stackparity` is no longer unreachable after `pip install` when the script folder is not on PATH. `python -m stackparity` now works as an equivalent entry point, `python -m stackparity ensure-path` adds the folder to the user PATH, and `stackparity doctor` reports the problem with the fix.
 
 ### Documentation
 

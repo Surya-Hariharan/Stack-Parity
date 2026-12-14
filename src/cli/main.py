@@ -1102,6 +1102,10 @@ def doctor(json_out: bool = typer.Option(False, "--json", help="Print the diagno
     table.add_row("Core dependencies", "[green]OK[/green]" if not broken else "[red]problem[/red]", "; ".join(broken) or "compatible")
     for problem in info["configuration_problems"]:
         table.add_row("Configuration", "[yellow]warning[/yellow]", problem)
+    from stackparity.pathfix import on_path, scripts_dir
+    launcher_dir = scripts_dir()
+    if not on_path(launcher_dir) and not shutil.which("stackparity"):
+        table.add_row("PATH", "[yellow]warning[/yellow]", f"{launcher_dir} is not on PATH; run: python -m stackparity ensure-path")
     console.print(table)
 
 

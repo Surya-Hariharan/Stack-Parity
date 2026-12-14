@@ -28,7 +28,7 @@ The browser checks use the `stackparity` executable on PATH by default. Set `STA
 
 ```bash
 python -m pip wheel --no-deps . -w dist
-python scripts/verify_installed_wheel.py --wheel dist/stackparity-1.0.0-py3-none-any.whl --dashboard
+python scripts/verify_installed_wheel.py --wheel dist/stackparity-1.0.1-py3-none-any.whl --dashboard
 ```
 
 Use the actual filename printed by the wheel build if the version differs. See the [release workflow](.github/workflows/release.yml) for the CI matrix.
