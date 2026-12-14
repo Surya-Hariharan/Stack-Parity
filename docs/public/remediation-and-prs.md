@@ -6,7 +6,7 @@ A scan proposes changes. Approve the candidates you want StackParity to validate
 
 `stackparity fix` lists two kinds of candidate, both recomputed against your files as they are now, so the diff you review is the change that would be made:
 
-- **Dependency changes** (`REM-…`): the smallest upgrade or pin that clears the advisories, found by re-resolving the dependency tree against OSV, written by the ecosystem's manifest patcher (npm, PyPI requirements/pyproject, Maven, Go, Cargo, Composer, NuGet).
+- **Dependency changes** (`REM-…`): the smallest upgrade or pin that clears the advisories without adding a new high or critical advisory (a risky version is proposed only when no clean one exists, and its what-if reports `introduces_risk`), found by re-resolving the dependency tree against OSV, written by the ecosystem's manifest patcher (npm, PyPI requirements/pyproject, Maven, Go, Cargo, Composer, NuGet).
 - **Source and configuration fixes** (`FIX-…`): line-level rewrites for specific non-CVE findings, for example `yaml.load` to `yaml.safe_load`, `debug=True`, `verify=False`, `shell=True`, `eval` to `ast.literal_eval`, and Kubernetes `privileged`, `allowPrivilegeEscalation` and host namespaces. Each states its compatibility risk.
 
 A finding without a safe automatic change becomes a **manual recommendation** with its evidence. It cannot be approved for automatic application.
