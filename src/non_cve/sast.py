@@ -51,6 +51,129 @@ _FRAMEWORK_REGEX_RULES: list[tuple[tuple[str, ...], re.Pattern[str], str, str, s
 ]
 
 
+_JS_EXTS = (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs")
+_JS_VENDOR_DIRS = {"vendor", "vendors", "bower_components", "dist", "lib-cov", "coverage"}
+_JS_SOURCE = re.compile(r"\breq(?:uest)?\.(?:body|query|params|cookies|headers)\b")
+_JS_IDENT = r"[A-Za-z_$][\w$]*"
+_JS_ASSIGN = re.compile(rf"(?:\b(?:const|let|var)\s+)?\b({_JS_IDENT})\s*=(?![=>])\s*([^;\n]+)")
+_JS_DESTRUCT = re.compile(r"\b(?:const|let|var)\s*\{([^}]*)\}\s*=\s*([^;\n]+)")
+
+# (pattern, rule_id, title, severity, remediation, needs_taint). Group 1 of a tainted rule is the argument text checked
+# for request data; untainted rules flag the construct itself.
+_JS_RULES: list[tuple[re.Pattern[str], str, str, str, str, bool]] = [
+    (re.compile(r"(?<![\w$.])(?:eval|Function|setTimeout|setInterval|vm\.runIn(?:New|This)?Context)\s*\(([^)]*)\)"),
+     "SAST-JS-002", "Code injection: request data evaluated as code", "CRITICAL",
+     "Never evaluate request data; parse it explicitly (Number(), parseInt(), JSON.parse()) and validate the result.", True),
+    (re.compile(r"['\"]?\$where['\"]?\s*:\s*(`[^`]*\$\{[^`]*`|['\"][^'\"]*['\"]\s*\+[^,}\n]*)"),
+     "SAST-JS-003", "NoSQL injection: MongoDB $where built from interpolated values", "HIGH",
+     "Replace $where with query operators ({stocks: {$gt: n}}) on validated, type-converted values.", False),
+    (re.compile(r"\bres\.redirect\s*\(([^)]*)\)"),
+     "SAST-JS-004", "Open redirect: response redirects to a request-controlled URL", "MEDIUM",
+     "Redirect only to relative paths or to an allow-list of known destinations.", True),
+    (re.compile(r"(?<![\w$.])(?:needle|axios|got|superagent|request|https?)(?:\.(?:get|post|put|patch|delete|head|request))?\s*\(([^,)]*)"
+                r"|(?<![\w$.])fetch\s*\(([^,)]*)"),
+     "SAST-JS-005", "Server-side request forgery: outbound request to a request-controlled URL", "HIGH",
+     "Do not build outbound URLs from request data; map user input to an allow-list of hosts.", True),
+    (re.compile(r"\b(?:autoescape\s*:\s*false|noEscape\s*:\s*true)\b"),
+     "SAST-JS-006", "Cross-site scripting: template auto-escaping is disabled", "HIGH",
+     "Keep template auto-escaping enabled and mark only vetted values as safe.", False),
+]
+
+
+def _is_vendored_js(rel_path: str, text: str) -> bool:
+    """Third-party or minified bundles are not application code: skip them to avoid flooding results."""
+    parts = rel_path.lower().split("/")
+    if ".min." in parts[-1] or any(p in _JS_VENDOR_DIRS for p in parts[:-1]):
+        return True
+    lines = text.count("\n") + 1
+    return len(text) / lines > 400
+
+
+def _strip_js_comments(text: str, blank_strings: bool = False) -> str:
+    """Blank out // and /* */ comments (keeping newlines and offsets) so commented-out code never matches.
+
+    With ``blank_strings`` the contents of '...' and "..." literals are blanked too, so code quoted in a string is not
+    mistaken for a call (template literals are kept: interpolation is what some rules look for)."""
+    out = list(text)
+    i, n, quote = 0, len(text), None
+    while i < n:
+        ch = text[i]
+        if quote:
+            if ch == "\\":
+                if blank_strings and quote != "`":
+                    out[i:i + 2] = [c if c == "\n" else " " for c in text[i:i + 2]]
+                i += 2
+                continue
+            if ch == quote or (ch == "\n" and quote != "`"):
+                quote = None
+            elif blank_strings and quote != "`":
+                out[i] = " "
+            i += 1
+            continue
+        if ch in "'\"`":
+            quote = ch
+        elif text.startswith("//", i):
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            out[i:j] = " " * (j - i)
+            i = j
+            continue
+        elif text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            out[i:j] = [c if c == "\n" else " " for c in text[i:j]]
+            i = j
+            continue
+        i += 1
+    return "".join(out)
+
+
+def _scan_js(rel_path: str, text: str, offset: int = 0) -> list[dict[str, Any]]:
+    """Request-anchored JS/TS rules: direct `req.*` use, or a variable assigned from it (two hops, file scope)."""
+    if _is_vendored_js(rel_path, text):
+        return []
+    code = _strip_js_comments(text)
+    bare = _strip_js_comments(text, blank_strings=True)
+    tainted: set[str] = set()
+    for _ in range(2):
+        for m in _JS_ASSIGN.finditer(bare):
+            rhs = m.group(2)
+            if _JS_SOURCE.search(rhs) or any(re.search(rf"(?<![\w$.]){re.escape(v)}\b", rhs) for v in tainted):
+                tainted.add(m.group(1))
+        for m in _JS_DESTRUCT.finditer(bare):
+            if _JS_SOURCE.search(m.group(2)):
+                tainted.update(p.split(":")[-1].split("=")[0].strip() for p in m.group(1).split(",") if p.strip())
+    tainted.discard("")
+    var_pat = re.compile(r"(?<![\w$.])(?:" + "|".join(map(re.escape, sorted(tainted))) + r")\b") if tainted else None
+    lines = text.splitlines()
+    findings: list[dict[str, Any]] = []
+    for pat, rule_id, title, sev, rem, needs_taint in _JS_RULES:
+        for m in pat.finditer(bare if needs_taint else code):
+            confidence = "MEDIUM"
+            if needs_taint:
+                arg = next((g for g in m.groups() if g is not None), "")
+                if _JS_SOURCE.search(arg):
+                    confidence = "HIGH"
+                elif not (var_pat and var_pat.search(arg)):
+                    continue
+            ln = code.count("\n", 0, m.start()) + 1
+            findings.append({
+                "finding_id": f"SAST-JS-{offset + len(findings) + 1:03d}",
+                "rule_id": rule_id,
+                "title": title,
+                "description": f"Rule {rule_id} matched in {rel_path}:{ln}" + (" (request data reaches the sink)." if needs_taint else "."),
+                "classification": "HEURISTIC_FLAG",
+                "severity": sev,
+                "confidence": confidence,
+                "file_path": rel_path,
+                "line": ln,
+                "snippet": (lines[ln - 1].strip() if 1 <= ln <= len(lines) else m.group(0).strip())[:200],
+                "evidence_kind": "taint" if needs_taint else "ast",
+                "remediation_text": rem,
+            })
+    return findings
+
+
 def _qualified_name(node: ast.AST | None, imports: dict[str, str]) -> str:
     suffix = []
     while isinstance(node, ast.Attribute):
@@ -242,6 +365,8 @@ class SastTaintScanner:
             files_scanned += 1
             if ext == ".py":
                 findings.extend(_scan_python_ast(rel_path, text, offset=len(findings)))
+            elif ext in _JS_EXTS:
+                findings.extend(_scan_js(rel_path, text, offset=len(findings)))
             for exts, pat, rule_id, title, sev, rem in _FRAMEWORK_REGEX_RULES:
                 if ext not in exts:
                     continue

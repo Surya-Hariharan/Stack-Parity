@@ -2,6 +2,14 @@
 
 Release history for StackParity. For installation and usage, see the [README](README.md).
 
+## [1.0.3](https://github.com/Surya-Hariharan/Stack-Parity/releases/tag/v1.0.3) (2026-12-15)
+
+### Fixed
+
+- The built-in code rules found nothing in JavaScript and TypeScript apps beyond three narrow patterns. New request-anchored rules flag `eval` of request data, MongoDB `$where` built from interpolated values, open redirects, server-side request forgery and disabled template auto-escaping. Comments, quoted text, and vendored or minified files are ignored.
+- A dependency pin could propose a version that carried a new high or critical advisory (for example `tmp` 0.2.6). The planner now prefers a later fixed version without new high or critical advisories, and uses a risky version only when no clean one exists.
+- The vulnerability coverage gap listed the same GitHub Action or container image once per use and gave every one the same vague reason. Each is now listed once, with the actual reason it was not checked.
+
 ## [1.0.2](https://github.com/Surya-Hariharan/Stack-Parity/releases/tag/v1.0.2) (2026-12-14)
 
 ### Fixed

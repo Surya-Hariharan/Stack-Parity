@@ -173,7 +173,10 @@ def search_upgrade(ctx: PlanContext, eco: str, name: str, cur: str, group_findin
 
 
 def plan_pins(ctx: PlanContext, eco: str, children: list[dict]) -> Optional[dict]:
-    """Pin each vulnerable child to the smallest version that clears its advisories (verified against OSV)."""
+    """Pin each vulnerable child to the smallest version that clears its advisories (verified against OSV).
+
+    A candidate that clears the targets but carries a new HIGH/CRITICAL advisory is only used when no clean candidate
+    exists (the what-if then reports it as ``introduces_risk``)."""
     by_pkg: dict[str, list[dict]] = {}
     for f in children:
         by_pkg.setdefault(f["package_name"], []).append(f)
@@ -183,17 +186,25 @@ def plan_pins(ctx: PlanContext, eco: str, children: list[dict]) -> Optional[dict
         mf = _min_fix(eco, fs)
         if not mf:
             return None
+        target = _ids(fs)
         vs = list_versions(ctx.http, ctx.cache, eco, pkg)
         cands = drop_deprecated(ctx.http, ctx.cache, eco, pkg, [mf] + [v for v in candidates(eco, cur, vs, min_version=mf, same_major=4, other_major=2) if v != mf])
-        ok = None
-        for cand in cands[:5]:
+        ok = fallback = None
+        for cand in cands[:8]:
             try:
                 after = check_nodes(ctx.osv, [(eco, pkg, cand)])
             except RuntimeError:
                 return None
-            if not ({i for f in after for i in f["ids"] + [f["id"]]} & _ids(fs)):
+            if {i for f in after for i in f["ids"] + [f["id"]]} & target:
+                continue
+            new_high = sum(1 for f in after if SEV_RANK.get(f["severity"], 0) >= 3)
+            if not new_high:
                 ok = (cand, after)
                 break
+            if fallback is None or new_high < fallback[0]:
+                fallback = (new_high, cand, after)
+        if not ok and fallback:
+            ok = fallback[1:]
         if not ok:
             return None
         pins.append({"package": pkg, "from": cur, "to": ok[0], "kind": "pin"})
