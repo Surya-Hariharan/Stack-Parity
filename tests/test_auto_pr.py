@@ -56,7 +56,8 @@ def _save(repo, items, scan_id="auto1", source="local", url=None):
     (_item("R2", "requests", "2.31.0", "2.31.1"), True, "patch"),
     (_item("R3", "marked", "0.3.5", "4.0.10"), False, "major version change"),
     (_item("R4", "nodemon", "1.19.1", "1.19.2", action="pin"), False, "pins"),
-    (_item("R5", "a", "1.0.0", "1.1.0", priority="P1"), False, "manual review"),
+    (_item("R5", "a", "1.0.0", "1.1.0", priority="P1"), True, "High severity"),
+    (_item("R5b", "a", "1.0.0", "1.1.0", priority="P0"), False, "above the automatic limit"),
     (_item("R6", "a", "1.0.0", "1.1.0", what_if={"verdict": "partial", "newly_introduced": []}), False, "did not prove"),
     (_item("R7", "a", "1.0.0", "1.1.0", what_if={**VERIFIED, "newly_introduced": [{"id": "CVE-1"}]}), False, "would introduce 1"),
     (_item("R8", "a", "1.0.0", "1.1.0", validation={"patch_applies": False}), False, "does not apply"),
@@ -71,15 +72,31 @@ def test_every_change_of_a_multi_change_item_is_checked():
     """compatibility.semver_change only describes changes[0]; a major hidden in a later change must still block."""
     item = _item("R1", "debug", "4.3.0", "4.3.1", action="pin")
     item["changes"].append({"package": "glob", "from": "7.2.3", "to": "14.0.6", "kind": "pin"})
-    s = type("S", (), {"auto_pr_allow_pins": True, "auto_pr_max_semver": "patch,minor"})()
-    ok, reason = auto_pr.eligible({"vulnerabilities": []}, item, settings=s)
+    ok, reason = auto_pr.eligible({"vulnerabilities": []}, item, settings=_settings(auto_pr_allow_pins=True))
     assert not ok and "glob 7.2.3 -> 14.0.6 is a major" in reason
 
 
-def test_high_severity_finding_keeps_the_item_in_review():
+def _settings(**kw):
+    base = {"auto_pr_allow_pins": False, "auto_pr_max_semver": "patch,minor", "auto_pr_max_severity": "high"}
+    return type("S", (), {**base, **kw})()
+
+
+def test_severity_ceiling():
     item = _item("R1", "requests", "2.31.0", "2.32.3", finding_ids=["F1"])
-    ok, reason = auto_pr.eligible({"vulnerabilities": [{"finding_id": "F1", "severity": "HIGH"}]}, item)
-    assert not ok and "manual review" in reason
+    scan = lambda sev: {"vulnerabilities": [{"finding_id": "F1", "severity": sev}]}  # noqa: E731
+    assert auto_pr.eligible(scan("HIGH"), item, settings=_settings())[0], "High patch/minor upgrades are automatic by default"
+    ok, why = auto_pr.eligible(scan("CRITICAL"), item, settings=_settings())
+    assert not ok and "Critical" in why and "automatic limit" in why
+    assert auto_pr.eligible(scan("CRITICAL"), item, settings=_settings(auto_pr_max_severity="critical"))[0]
+    ok, why = auto_pr.eligible(scan("HIGH"), item, settings=_settings(auto_pr_max_severity="medium"))
+    assert not ok and "High" in why
+    assert auto_pr.eligible(scan("MEDIUM"), item, settings=_settings(auto_pr_max_severity="medium"))[0]
+
+
+def test_a_high_finding_does_not_make_a_major_upgrade_automatic():
+    item = _item("R1", "marked", "0.3.5", "4.0.10", finding_ids=["F1"])
+    ok, why = auto_pr.eligible({"vulnerabilities": [{"finding_id": "F1", "severity": "HIGH"}]}, item)
+    assert not ok and "major" in why
 
 
 # ---------------------------------------------------------------------------------------------------------------- branch identity

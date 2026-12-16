@@ -7,7 +7,7 @@ is then validated in its own isolated worktree before its pull request is opened
 stays in review for a human:
 
 * a dependency **upgrade** (pins force versions outside the parent's declared range: opt in with ``auto_pr_allow_pins``);
-* review tier ``automated`` (no P0/P1 priority and no HIGH/CRITICAL finding);
+* severity at or below ``auto_pr_max_severity`` (default high: Critical findings and P0 priority stay with a person);
 * **every** version change is a patch or minor bump (``auto_pr_max_semver``), not only the first one;
 * the static what-if proved it: verdict ``reduces_risk`` and nothing newly introduced;
 * the patch applies to the manifest as scanned.
@@ -17,10 +17,23 @@ from __future__ import annotations
 from typing import Any, Optional
 
 from remediation import lifecycle
-from remediation.delivery import get_remediation_severity_tier
 from remediation.versions import change_kind
 
 AUTO_ACTOR = "stackparity-auto-pr"
+_SEV = {"INFORMATIONAL": 0, "UNKNOWN": 1, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
+_PRIO_SEV = {"P0": 4, "P1": 3}  # a P0 is treated as critical, a P1 as high; P2/P3 add nothing beyond the findings' own severity
+
+
+def severity_ceiling(settings=None) -> int:
+    return _SEV.get(str(_settings(settings).auto_pr_max_severity or "high").strip().upper(), 3)
+
+
+def item_severity(scan: dict, item: dict) -> tuple[int, str]:
+    """Worst severity (rank, label) of the findings an item fixes, raised by its priority (P0 = critical, P1 = high)."""
+    ids = set(item.get("finding_ids") or [])
+    rank = max([_SEV.get(str(v.get("severity") or "").upper(), 0) for v in scan.get("vulnerabilities") or [] if v.get("finding_id") in ids] or [0])
+    rank = max(rank, _PRIO_SEV.get(str(item.get("priority") or ""), 0))
+    return rank, {4: "Critical", 3: "High", 2: "Medium", 1: "Low", 0: "Low"}[rank]
 
 
 def _settings(settings=None):
@@ -50,9 +63,9 @@ def eligible(scan: dict, item: dict, cand: Optional[lifecycle.Candidate] = None,
     changes = item.get("changes") or []
     if not changes or not item.get("patch"):
         return False, "no patch was generated"
-    tier, label = get_remediation_severity_tier(item, scan.get("vulnerabilities") or [])
-    if tier != "automated":
-        return False, f"{label} severity or priority requires manual review"
+    rank, label = item_severity(scan, item)
+    if rank > severity_ceiling(s):
+        return False, f"{label} severity or priority is above the automatic limit ({str(s.auto_pr_max_severity).lower()}); review it manually"
     kinds = allowed_kinds(s)
     for ch in changes:
         kind = change_kind(str(ch.get("from") or ""), str(ch.get("to") or ""))

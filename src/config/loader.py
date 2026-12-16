@@ -52,7 +52,7 @@ TUNABLES: dict[str, tuple[type, float, float, str]] = {
     "max_path_depth": (int, 2, 200, "deepest dependency path enumerated"),
     "dashboard_port": (int, 1, 65535, "localhost port of the dashboard"),
 }
-STRINGS = {"syft_bin": "Syft executable", "trivy_bin": "Trivy executable", "llm_model": "optional LLM model name (default per provider)", "llm_provider": "optional LLM provider (auto-detected from LLM_API_KEY)", "llm_base_url": "base URL for an OpenAI-compatible LLM endpoint", "auto_pr_max_semver": "version changes --auto-pr may approve (comma separated: patch, minor, major)"}
+STRINGS = {"syft_bin": "Syft executable", "trivy_bin": "Trivy executable", "llm_model": "optional LLM model name (default per provider)", "llm_provider": "optional LLM provider (auto-detected from LLM_API_KEY)", "llm_base_url": "base URL for an OpenAI-compatible LLM endpoint", "auto_pr_max_semver": "version changes --auto-pr may approve (comma separated: patch, minor, major)", "auto_pr_max_severity": "highest finding severity --auto-pr may approve (low | medium | high | critical)"}
 PATHS = {"data_dir": "SQLite database folder", "workspace_dir": "temporary clone folder"}
 SECRETS = {"nvd_api_key", "llm_api_key", "anthropic_api_key"}
 ROOT = Path(__file__).resolve().parent.parent.parent  # repository root (src/config/ -> repo)

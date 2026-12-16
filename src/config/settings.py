@@ -82,6 +82,7 @@ class Settings:
 
     # opt-in automatic pull requests (stackparity scan --auto-pr / stackparity pr --auto)
     auto_pr_max_semver: str = "patch,minor"  # every version change of an auto-approved item must be one of these
+    auto_pr_max_severity: str = "high"  # highest finding severity --auto-pr may approve: low | medium | high | critical (critical/P0 stay manual by default)
     auto_pr_allow_pins: bool = field(default_factory=lambda: os.environ.get("STACKPARITY_AUTO_PR_ALLOW_PINS", "").lower() in ("1", "true", "yes"))  # pins force versions outside the parent's declared range: manual review by default
     auto_pr_max_prs: int = 10  # pull requests opened per run
     remediation_checkout_max_age_s: int = 7 * 24 * 3600  # managed checkouts of GitHub-URL scans

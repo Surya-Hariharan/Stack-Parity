@@ -126,7 +126,7 @@ stackparity fix --auto --apply --to-working-tree         # same rules, written t
 A change qualifies only when all of these hold:
 - it is a dependency **upgrade** (pins are excluded);
 - every version change is a patch or minor bump;
-- no finding it fixes is High/Critical or P0/P1;
+- the worst finding it fixes is High or lower (Critical findings and P0 priority stay with a person; raise the limit with `STACKPARITY_AUTO_PR_MAX_SEVERITY=critical`);
 - the what-if check proved it fixes the advisories without introducing new ones;
 - the patch applies cleanly.
 
@@ -136,7 +136,7 @@ GitHub-URL scans work too: StackParity fetches the scanned commit into a checkou
 
 Two caveats:
 - Pull requests that touch the same lockfile will conflict once one is merged. Rerun `stackparity pr --auto` after merging to regenerate the rest.
-- Tune the rules with `STACKPARITY_AUTO_PR_MAX_SEMVER` (default `patch,minor`), `STACKPARITY_AUTO_PR_MAX_PRS` (default 10) and `STACKPARITY_AUTO_PR_ALLOW_PINS=1`.
+- Tune the rules with `STACKPARITY_AUTO_PR_MAX_SEMVER` (default `patch,minor`), `STACKPARITY_AUTO_PR_MAX_SEVERITY` (default `high`), `STACKPARITY_AUTO_PR_MAX_PRS` (default 10) and `STACKPARITY_AUTO_PR_ALLOW_PINS=1`.
 
 **Faster deep scans: set an NVD API key.** Without a key, NVD allows 5 requests per 30 seconds, so StackParity only asks NVD about CVEs that no other source has scored. A free key ([request one](https://nvd.nist.gov/developers/request-an-api-key)) raises the limit about tenfold: put `NVD_API_KEY=...` in your `.env`.
 

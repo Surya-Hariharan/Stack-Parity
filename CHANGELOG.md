@@ -7,7 +7,7 @@ Release history for StackParity. For installation and usage, see the [README](RE
 ### Added
 
 - Opt-in automatic pull requests: `stackparity scan --auto-pr`, `stackparity pr --auto`, `stackparity fix --auto`, and an **Auto-PR low-risk fixes** button in both dashboards.
-  - Only patch/minor upgrades that the what-if check proved, with no High/Critical finding, are approved (recorded and audited as `stackparity-auto-pr (<user>)`).
+  - Only patch/minor upgrades that the what-if check proved, with no Critical finding (limit set by `auto_pr_max_severity`, default `high`), are approved (recorded and audited as `stackparity-auto-pr (<user>)`).
   - Each change is validated in its own worktree with a regenerated lockfile and opened as its own pull request.
 - Scans of GitHub URLs can be remediated: the scanned commit is fetched into a checkout StackParity manages.
 - Without push access, branches go to your fork and the pull request is opened against the upstream repository.
