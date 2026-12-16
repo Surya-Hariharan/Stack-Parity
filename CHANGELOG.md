@@ -2,7 +2,7 @@
 
 Release history for StackParity. For installation and usage, see the [README](README.md).
 
-## Unreleased
+## [1.1.0](https://github.com/Surya-Hariharan/Stack-Parity/releases/tag/v1.1.0) (2026-12-16)
 
 ### Added
 
