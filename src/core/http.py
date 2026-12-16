@@ -5,6 +5,7 @@ import time
 from typing import Any, Optional
 
 import requests
+from requests.adapters import HTTPAdapter
 
 from stackparity import __version__
 
@@ -21,11 +22,18 @@ class NotFound(RuntimeError):
 
 class HttpClient:
     def __init__(self, timeout: int = 25, retries: int = 3, backoff: float = 1.0, session: requests.Session | None = None, *, offline: bool = False,
-                 operation: str = "advisory"):
+                 operation: str = "advisory", pool_size: int = 32):
         self.offline = offline
         self.operation = operation          # network-policy category of the requests this client makes
         self.timeout, self.retries, self.backoff = timeout, retries, backoff
-        self.session = session or requests.Session()
+        if session is None:
+            # The scan's thread pools (OSV, registry metadata, remediation planning) share this session; requests' default pool of
+            # 10 connections per host would make them queue on each other.
+            session = requests.Session()
+            adapter = HTTPAdapter(pool_connections=pool_size, pool_maxsize=pool_size)
+            session.mount("https://", adapter)
+            session.mount("http://", adapter)
+        self.session = session
         self.session.headers.update({"User-Agent": UA})
 
     def request(self, method: str, url: str, headers: dict | None = None, **kw) -> requests.Response:

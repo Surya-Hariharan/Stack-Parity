@@ -32,10 +32,30 @@ def list_versions(http: HttpClient, cache: Optional[Cache], eco: str, name: str)
     return vs
 
 
+def npm_deprecations(http: HttpClient, cache: Optional[Cache], name: str) -> Optional[dict[str, str]]:
+    """{version: deprecation notice} for every deprecated version of an npm package, from ONE abbreviated packument request
+    (instead of one request per candidate version). None when the registry could not be read."""
+    hit = cache.get("npm_deprecations", name, ttl=TTL) if cache else None
+    if hit is not None:
+        return hit
+    try:
+        d = http.get_json(f"https://registry.npmjs.org/{quote(name, safe='@')}",
+                          headers={"Accept": "application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8"})
+    except (NotFound, SourceUnavailable, ValueError):
+        return None
+    out = {v: str(meta["deprecated"]) for v, meta in (d.get("versions") or {}).items() if isinstance(meta, dict) and meta.get("deprecated")}
+    if cache:
+        cache.set("npm_deprecations", name, out)
+    return out
+
+
 def deprecated_message(http: HttpClient, cache: Optional[Cache], eco: str, name: str, ver: str) -> Optional[str]:
     """The npm registry's deprecation notice for name@ver (e.g. a withdrawn 'bad release'), or None. Other ecosystems: None."""
     if eco != "npm":
         return None
+    known = npm_deprecations(http, cache, name)
+    if known is not None:
+        return known.get(ver) or None
     key = f"{name}@{ver}"
     hit = cache.get("npm_deprecated", key, ttl=TTL) if cache else None
     if hit is not None:

@@ -120,10 +120,13 @@ def _safe_name(s: str) -> str:
 
 
 class _Ctx:
-    def __init__(self, settings: Settings, db: Database, offline: bool = False):
+    def __init__(self, settings: Settings, db: Database, offline: bool = False, cache_db: Database | None = None):
         self.s, self.db = settings, db
-        self.cache = Cache(db)
-        self.http = HttpClient(timeout=settings.http_timeout_s, retries=settings.http_retries, offline=offline)
+        # cache_db: where advisory/registry look-ups are cached. A validation rescan stores its result in a scratch database but
+        # shares the main cache, so it does not repeat every OSV/deps.dev/npm request of a cold scan.
+        self.cache = Cache(cache_db or db)
+        self.http = HttpClient(timeout=settings.http_timeout_s, retries=settings.http_retries, offline=offline,
+                               pool_size=settings.http_pool_size)
 
 
 def friendly_clone_error(raw: str, ref: Optional[str]) -> str:
@@ -232,7 +235,8 @@ def run_scan(options: ScanOptions, settings: Settings | None = None, db: Databas
 
 
 def scan_local_directory(path: Path, options: ScanOptions | None = None, settings: Settings | None = None, db: Database | None = None,
-                         on_event: Optional[OnEvent] = None, name: str | None = None, progress: Optional[Callable] = None) -> dict[str, Any]:
+                         on_event: Optional[OnEvent] = None, name: str | None = None, progress: Optional[Callable] = None,
+                         cache_db: Database | None = None) -> dict[str, Any]:
     """Analyse an existing local project folder in place (read-only; nothing is cloned or copied)."""
     on_event = on_event or _legacy_progress(progress)
     options = options or ScanOptions()
@@ -262,7 +266,7 @@ def scan_local_directory(path: Path, options: ScanOptions | None = None, setting
     info.local_path = str(path)
     rt.done("validate", f"Accepted local folder {path}")
     rt.skip("clone", "scanning an existing local directory")
-    return analyze(path, info, options, _Ctx(s, db, options.offline), rt, git_history=is_top, workspace=None)
+    return analyze(path, info, options, _Ctx(s, db, options.offline, cache_db=cache_db), rt, git_history=is_top, workspace=None)
 
 
 # ============================================================================================ pipeline

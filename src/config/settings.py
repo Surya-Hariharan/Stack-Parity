@@ -57,12 +57,14 @@ class Settings:
     http_timeout_s: int = 25
     http_retries: int = 3
     osv_batch_size: int = 500
-    osv_workers: int = 8
+    osv_workers: int = 16
+    http_pool_size: int = 32  # keep-alive connections per host shared by the scan's thread pools
     nvd_max_cves_no_key: int = 20
     nvd_max_cves_with_key: int = 300
 
     # metadata fusion
     metadata_budget_s: int = 120  # wall-clock budget for registry look-ups per scan (results are cached)
+    metadata_workers: int = 16
 
     # freshness / retention
     scan_cache_ttl_s: int = 24 * 3600  # a stored scan of the same commit is reused only while younger than this
@@ -76,6 +78,13 @@ class Settings:
     # remediation
     remediation_max_groups: int = 300  # source-package groups planned per scan (highest priority first)
     remediation_budget_s: int = 900  # wall-clock budget for planning
+    remediation_workers: int = 8  # source-package groups planned concurrently (network-bound)
+
+    # opt-in automatic pull requests (stackparity scan --auto-pr / stackparity pr --auto)
+    auto_pr_max_semver: str = "patch,minor"  # every version change of an auto-approved item must be one of these
+    auto_pr_allow_pins: bool = field(default_factory=lambda: os.environ.get("STACKPARITY_AUTO_PR_ALLOW_PINS", "").lower() in ("1", "true", "yes"))  # pins force versions outside the parent's declared range: manual review by default
+    auto_pr_max_prs: int = 10  # pull requests opened per run
+    remediation_checkout_max_age_s: int = 7 * 24 * 3600  # managed checkouts of GitHub-URL scans
 
     # cache bounds
     cache_max_rows: int = 2_000_000

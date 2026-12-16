@@ -31,9 +31,10 @@ def render() -> None:
     m[3].metric("Proposals still open", max(len(items) - len(fixes), 0))
 
     if not fixes:
-        st.info("No fix has been applied yet. Open **Remediation**, press **Resolve** on a proposal, then **Accept & Apply Changes**; it will appear here with a downloadable PDF."
+        st.info("No fix has been applied yet. On **Remediation**, use **Auto-PR low-risk fixes** to open pull requests for the verified "
+                "upgrades, or approve changes with `stackparity fix -i` and apply them with `stackparity fix --apply --to-working-tree`."
                 if repo.get("source") == "local" else
-                "No fix has been committed yet. On **Remediation**, create a branch for a proposal; it will appear here with a downloadable PDF.")
+                "No fix has been published yet. On **Remediation**, use **Auto-PR low-risk fixes**, or run `stackparity pr --auto`.")
         return
 
     name = (repo.get("name") or "project").replace(" ", "-")

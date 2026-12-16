@@ -115,6 +115,31 @@ stackparity dashboard
 
 `fix --apply` validates approved changes in a worktree. Add `--to-working-tree` to request application to your checkout, or use `stackparity pr` to review and publish a pull request with authenticated GitHub CLI access.
 
+**Automatic pull requests (opt-in).** `--auto-pr` approves only the low-risk upgrades and opens one validated pull request per package. Everything else stays in review for a person. Nothing is merged.
+
+```bash
+stackparity scan https://github.com/you/app --auto-pr   # local folders work too
+stackparity pr --auto                                    # on an existing scan
+stackparity fix --auto --apply --to-working-tree         # same rules, written to your checkout instead
+```
+
+A change qualifies only when all of these hold:
+- it is a dependency **upgrade** (pins are excluded);
+- every version change is a patch or minor bump;
+- no finding it fixes is High/Critical or P0/P1;
+- the what-if check proved it fixes the advisories without introducing new ones;
+- the patch applies cleanly.
+
+Each pull request is validated in its own temporary worktree with a regenerated, verified lockfile. A change whose lockfile can't be regenerated is not published.
+
+GitHub-URL scans work too: StackParity fetches the scanned commit into a checkout it manages. If you can't push to the repository, branches go to your fork. Rerunning reuses pull requests that are already open.
+
+Two caveats:
+- Pull requests that touch the same lockfile will conflict once one is merged. Rerun `stackparity pr --auto` after merging to regenerate the rest.
+- Tune the rules with `STACKPARITY_AUTO_PR_MAX_SEMVER` (default `patch,minor`), `STACKPARITY_AUTO_PR_MAX_PRS` (default 10) and `STACKPARITY_AUTO_PR_ALLOW_PINS=1`.
+
+**Faster deep scans: set an NVD API key.** Without a key, NVD allows 5 requests per 30 seconds, so StackParity only asks NVD about CVEs that no other source has scored. A free key ([request one](https://nvd.nist.gov/developers/request-an-api-key)) raises the limit about tenfold: put `NVD_API_KEY=...` in your `.env`.
+
 In CI, use a non-interactive policy gate and export SARIF.
 
 ```bash

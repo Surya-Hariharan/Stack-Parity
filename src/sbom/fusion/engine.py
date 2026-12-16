@@ -298,7 +298,7 @@ def finalize(components: list[Component], lock_only_snapshot: dict[str, int]) ->
 
 
 def fuse(components: list[Component], lock_deps: list[LockDependency], http: Optional[HttpClient], cache: Optional[Cache], registry: bool = True,
-         budget_s: float = 120.0, on_progress: Optional[Callable[[str], None]] = None) -> dict[str, Any]:
+         budget_s: float = 120.0, on_progress: Optional[Callable[[str], None]] = None, workers: int = 8) -> dict[str, Any]:
     """Run all phases in place on ``components`` and return the fusion report."""
     pk = [c for c in components if not c.is_self and c.type != "file"]
     for c in pk:
@@ -308,7 +308,7 @@ def fuse(components: list[Component], lock_deps: list[LockDependency], http: Opt
     snap_lock = {f: sum(1 for c in pk if not ledger._empty(getattr(c, f))) for f in FIELDS_REPORTED}
     reg: dict[str, Any] = {"skipped": True}
     if registry and http is not None:
-        reg = fetch_registry(components, http, cache, budget_s=budget_s, on_progress=on_progress)
+        reg = fetch_registry(components, http, cache, budget_s=budget_s, workers=workers, on_progress=on_progress)
     rep = finalize(components, snap_scanner)
     rep["lockfile_phase"] = {**lk, "coverage_after_lockfile": snap_lock}
     rep["registry_phase"] = reg

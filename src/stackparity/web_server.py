@@ -227,6 +227,11 @@ async def api_remediation_decision(request) -> Response:  # type: ignore[no-unty
     if not data:
         return _json_resp({"error": "Scan not found"}, 404)
     item_id = request.path_params["item_id"]
+    if decision == "approved":
+        from remediation import checkout
+        problem = await asyncio.to_thread(checkout.prepare, data)
+        if problem:
+            return _json_resp({"error": problem}, 409)
     cand = next((c for c in lifecycle.candidates(data, lifecycle.choices_of(db, data["repo"]["scan_id"])) if c.id == item_id), None)
     if not cand:
         return _json_resp({"error": f"Candidate {item_id} not found"}, 404)
@@ -258,7 +263,7 @@ async def api_remediation_execute(request) -> Response:  # type: ignore[no-untyp
     if isinstance(body, Response):
         return body
     action = request.path_params["action"]
-    if action not in ("validate", "publish", "apply"):
+    if action not in ("validate", "publish", "apply", "auto_publish"):
         return _json_resp({"error": "Unknown action"}, 404)
     flags = {k: body.get(k) is True for k in ("run_tests", "lockfiles", "allow_network", "include_lockfiles", "allow_stale_lockfile")}
     db = _db()
@@ -268,6 +273,23 @@ async def api_remediation_execute(request) -> Response:  # type: ignore[no-untyp
     policy = netpolicy.for_scan(data)
     if policy.offline and flags["allow_network"]:
         policy = policy.authorize(["compatibility", "package_manager", "git_remote", "pr_publish"], f"{_local_user()} (dashboard)")
+    from remediation import checkout
+    problem = await asyncio.to_thread(checkout.prepare, data, policy)  # GitHub-URL scan: managed checkout of the scanned commit
+    if problem:
+        return _json_resp({"error": problem}, 409)
+    if action == "auto_publish":
+        if body.get("confirm") != "auto_publish":
+            return _json_resp({"error": "Automatic pull requests need explicit confirmation"}, 400)
+        if not policy.allows("git_remote") or not policy.allows("pr_publish"):
+            return _json_resp({"error": f"This scan ran offline ({policy.origin}). Publishing needs network access: confirm it with allow_network."}, 409)
+        from cli.remediate import git_context
+        ctx = await asyncio.to_thread(git_context, lifecycle.repo_root_of(data))
+        if not (ctx.get("provider") == "github" and ctx.get("gh_auth")):
+            return _json_resp({"error": "Pull requests cannot be opened from here: " + " ".join(ctx.get("problems") or [])}, 409)
+        from remediation import auto_pr
+        out = await asyncio.to_thread(auto_pr.run_auto_pr, db, data, f"{_local_user()} (dashboard)", policy=policy,
+                                      lockfiles=True, run_tests=flags["run_tests"])
+        return _json_resp(out, 409 if out.get("error") else 200)
     publish = None
     if action == "publish":
         if body.get("confirm") != "publish":

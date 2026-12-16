@@ -261,7 +261,8 @@ def test_cli_non_interactive_never_prompts_or_publishes(project):
     assert runner.invoke(cli, ["fix", sid, "--approve", "NOPE"]).exit_code == 2
     branches = _git(project, "branch", "--list")
     out = runner.invoke(cli, ["pr", sid, "--non-interactive"])
-    assert out.exit_code == 0 and "could not be opened automatically" in out.stdout, out.stdout
+    # nothing was published (offline scan, patch exported instead): that is reported as a failure, never as success
+    assert out.exit_code == 1 and "could not be opened automatically" in out.stdout, out.stdout
     assert _git(project, "branch", "--list") == branches
     listing = json.loads(runner.invoke(cli, ["fix", sid, "--json"]).stdout)
     assert {c["id"]: c["status"]["state"] for c in listing}["REM-001"] == "ready_for_pr"

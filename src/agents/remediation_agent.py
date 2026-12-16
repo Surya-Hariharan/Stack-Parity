@@ -67,18 +67,35 @@ class RemediationAgent:
             items, sims, skipped = [], {}, 0
             t0 = time.time()
             container_ids = {f["finding_id"] for f in st.vulns if f.get("asset_type") == "container_image"}
-            for g in groups:
-                if container_ids and set(g["finding_ids"]) <= container_ids:
-                    continue  # OS/image packages are planned below from the distro's own fix data, not through language registries
-                if len(items) >= s.remediation_max_groups or time.time() - t0 > s.remediation_budget_s:
-                    skipped += 1
-                    continue
+            # OS/image packages are planned below from the distro's own fix data, not through language registries
+            todo = [g for g in groups if not (container_ids and set(g["finding_ids"]) <= container_ids)]
+            skipped += max(0, len(todo) - s.remediation_max_groups)
+            todo = todo[:s.remediation_max_groups]
+
+            def plan_one(g: dict):
+                # Planning is network-bound (deps.dev trees, OSV re-matching, registry version lists), so groups run concurrently.
+                # The id is a placeholder: REM numbers are assigned below in urgency order, exactly as a serial run would.
+                if time.time() - t0 > s.remediation_budget_s:
+                    return None
+                return plan_group(ctx, g, risks, 0)
+
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=max(1, s.remediation_workers), thread_name_prefix="remediate") as ex:
+                futures = [ex.submit(plan_one, g) for g in todo]
+            planned = []
+            for g, fut in zip(todo, futures):
                 try:
-                    rem = plan_group(ctx, g, risks, len(items) + 1)
+                    rem = fut.result()
                 except Exception as e:  # noqa: BLE001 - one group failing must not lose the others
                     rt.warn("remediate", f"Could not plan {g['source_package']}: {type(e).__name__}: {str(e)[:100]}")
                     skipped += 1
                     continue
+                if rem is None:
+                    skipped += 1
+                    continue
+                planned.append(rem)
+            for rem in planned:
+                rem["id"] = f"REM-{len(items) + 1:03d}"
                 sims[rem["id"]] = rem.pop("sim", None)
                 rem["fingerprint"] = fingerprint(rem)
                 t_info = rem.get("target") or {}
@@ -124,7 +141,8 @@ class RemediationAgent:
                 acts[r["action"]] = acts.get(r["action"], 0) + 1
             rt.observe("remediate", f"{len(items)} remediation(s) planned: " + ", ".join(f"{v} {k}" for k, v in sorted(acts.items())) + (f"; {len(low_med)} Low/Medium proposal(s)" if low_med else ""))
             if high_crit:
-                rt.decide("remediate", f"Require human approval for {len(high_crit)} High/Critical severity proposal(s)", reason="High and Critical severity changes require manual verification (Accept or Ignore in Streamlit).", agent="Supervisor")
+                rt.decide("remediate", f"Require human approval for {len(high_crit)} High/Critical severity proposal(s)", reason="High and Critical severity changes require manual verification: approve them with 'stackparity fix -i' or in the dashboard. "
+                          "Only patch/minor upgrades proven by the what-if check are eligible for --auto-pr.", agent="Supervisor")
             b["message"] = f"{len(items)} remediation(s) ({len(low_med)} low/medium, {len(high_crit)} manual)"
 
 

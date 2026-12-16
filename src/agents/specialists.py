@@ -208,7 +208,7 @@ class SBOMAgent:
             from sbom.fusion.resolver import resolve
             from sbom.fusion.writer import write_fused
             if o.metadata_registry:
-                res_ = resolve(st.lock_deps, st.ctx.http, st.ctx.cache, budget_s=min(90.0, s.metadata_budget_s))
+                res_ = resolve(st.lock_deps, st.ctx.http, st.ctx.cache, budget_s=min(90.0, s.metadata_budget_s), workers=s.metadata_workers)
                 rs = res_["stats"]
                 st.result["registry_resolution"] = rs
                 if rs["candidates"]:
@@ -227,7 +227,7 @@ class SBOMAgent:
                     st.result["limitations"].append(f"{rs['derived_packages']} transitive package(s) were resolved by the deps.dev registry for manifest-only services (no lockfile): each direct dependency was "
                                                     "resolved on its own, so the project's real version mediation may differ. They are labelled 'registry-resolved'.")
             rep = fuse(st.components, st.lock_deps, st.ctx.http if o.metadata_registry else None, st.ctx.cache, registry=bool(o.metadata_registry),
-                       budget_s=s.metadata_budget_s, on_progress=lambda m: rt.progress("metadata", m))
+                       budget_s=s.metadata_budget_s, on_progress=lambda m: rt.progress("metadata", m), workers=s.metadata_workers)
             st.fusion = rep
             cov = rep["coverage"]
             rt.observe("metadata", "Coverage (scanner -> after fusion): " + ", ".join(f"{f} {c['before']}->{c['after']}" for f, c in cov.items()) + f" of {rep['components']} components")

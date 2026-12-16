@@ -89,9 +89,13 @@ def reap_stale_workspaces(settings: Settings | None = None) -> int:
     import time
     s = settings or get_settings()
     removed = 0
+    from remediation import checkout
+    removed += checkout.reap(s)  # managed remediation checkouts have their own, longer retention
     try:
         for d in s.workspace_dir.iterdir():
             try:
+                if d.name == checkout.ROOT_NAME:
+                    continue
                 if d.is_dir() and time.time() - d.stat().st_mtime > s.workspace_max_age_s:
                     _rmtree_force(d)
                     removed += 1

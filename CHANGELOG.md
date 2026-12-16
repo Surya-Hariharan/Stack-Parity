@@ -2,6 +2,30 @@
 
 Release history for StackParity. For installation and usage, see the [README](README.md).
 
+## Unreleased
+
+### Added
+
+- Opt-in automatic pull requests: `stackparity scan --auto-pr`, `stackparity pr --auto`, `stackparity fix --auto`, and an **Auto-PR low-risk fixes** button in both dashboards.
+  - Only patch/minor upgrades that the what-if check proved, with no High/Critical finding, are approved (recorded and audited as `stackparity-auto-pr (<user>)`).
+  - Each change is validated in its own worktree with a regenerated lockfile and opened as its own pull request.
+- Scans of GitHub URLs can be remediated: the scanned commit is fetched into a checkout StackParity manages.
+- Without push access, branches go to your fork and the pull request is opened against the upstream repository.
+
+### Fixed
+
+- Pull requests never opened in common setups:
+  - The legacy dashboard had no working Accept/PR action, yet still labelled proposals `[Auto]`.
+  - npm changes were refused because lockfile regeneration was off by default.
+  - `stackparity pr` exited `0` after only exporting a patch. It now exits `1` and states the reason.
+- A later scan renumbering its proposals could open a duplicate pull request. Branch names now depend on the change, not on the proposal number, and an open pull request for the same package bump is reused.
+- Deep scans of large repositories were slow because almost all of the time went to waiting on network APIs:
+  - Remediation groups and candidate versions are now planned concurrently, with one OSV batch per search.
+  - npm deprecation checks use one request per package.
+  - Without an API key, NVD is queried only for CVEs no other source scored.
+  - The HTTP connection pool now matches the worker pools.
+  - Validation rescans reuse the advisory cache instead of starting cold.
+
 ## [1.0.3](https://github.com/Surya-Hariharan/Stack-Parity/releases/tag/v1.0.3) (2026-12-15)
 
 ### Fixed

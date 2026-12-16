@@ -162,7 +162,12 @@ def revision(root: Optional[Path], paths: list[str]) -> str:
 
 
 def repo_root_of(scan: dict) -> Optional[Path]:
+    """The checkout a remediation of ``scan`` applies to: the scanned local folder, or for a GitHub-URL scan the managed
+    checkout of the scanned commit once ``remediation.checkout.ensure_checkout`` created it. Never creates anything."""
     repo = scan.get("repo") or {}
+    if repo.get("source") == "github":
+        from remediation import checkout
+        return checkout.existing(scan)
     if repo.get("source") not in (None, "local"):
         return None
     for cand in (repo.get("local_path"), repo.get("repo_dir"), repo.get("path")):
@@ -503,12 +508,13 @@ def combined_diff(files: dict[str, str], originals: dict[str, str]) -> str:
 
 # ---------------------------------------------------------------------------------------------------------------- execution
 def validate_approved(db, scan: dict, actor: str, *, run_tests: bool = False, lockfiles: bool = False, publish=None,
-                      base: Optional[str] = None, policy=None, allow_build_code: bool = False
+                      base: Optional[str] = None, policy=None, allow_build_code: bool = False, ids: Optional[list[str]] = None
                       ) -> tuple[Any, Optional[tuple[dict, dict]], Optional[str]]:
     """Validate (and optionally publish) the approved changes in an isolated worktree; record every state transition.
 
     ``policy`` defaults to the execution policy the scan ran under (an offline scan is validated offline); pass
     ``netpolicy.for_scan(scan).authorize([...], actor)`` only after the user explicitly allowed network access for this step.
+    ``ids`` restricts the run to those approved candidates (one pull request per change, see ``publish_each``).
     Returns (IsolatedRun or None, (files, originals) or None, error message or None). Shared by the CLI and the dashboard.
     """
     from core import netpolicy
@@ -516,8 +522,12 @@ def validate_approved(db, scan: dict, actor: str, *, run_tests: bool = False, lo
     policy = policy or netpolicy.for_scan(scan)
     root = repo_root_of(scan)
     chosen = approved(db, scan)
+    if ids is not None:
+        wanted = set(ids)
+        chosen = [c for c in chosen if c.id in wanted]
     if not chosen:
-        return None, None, "No approved changes. Review and approve candidates first."
+        return None, None, ("None of " + ", ".join(ids) + " is approved and applicable." if ids else
+                            "No approved changes. Review and approve candidates first.")
     if root is None:
         return None, None, "The scanned repository is not available locally; changes cannot be validated from here."
     ids = [c.id for c in chosen]
@@ -621,3 +631,19 @@ def apply_to_working_tree(db, scan: dict, run, files: dict[str, str], originals:
         _write(db, scan, current[item], "applied", actor, "Applied to the working tree after isolated validation",
                {"applied_files": sorted(plan), "applied_at": _now()}, binding=False)
     return sorted(plan)
+
+
+def publish_each(db, scan: dict, actor: str, ids: list[str], **opts) -> list[tuple[str, Any, Optional[str]]]:
+    """Validate and publish each approved candidate on its own: one isolated worktree, branch and pull request per change.
+
+    A change that fails validation (or publication) is recorded on that candidate only; the others continue. ``opts`` are
+    passed to ``validate_approved`` (publish, lockfiles, run_tests, base, policy, allow_build_code).
+    Returns [(candidate id, IsolatedRun or None, error or None)] in the order given."""
+    out = []
+    for cid in ids:
+        try:
+            run, _, err = validate_approved(db, scan, actor, ids=[cid], **opts)
+        except LifecycleError as exc:
+            run, err = None, str(exc)
+        out.append((cid, run, err))
+    return out

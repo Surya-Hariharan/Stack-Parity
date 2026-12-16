@@ -2,19 +2,51 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+import threading
 import time
 from typing import Any, Optional
 
 from storage.database import Database
 
+_SELECT = "SELECT payload, fetched_at FROM cache WHERE namespace=? AND key=?"
+
 
 class Cache:
     def __init__(self, db: Database):
         self.db = db
+        self._local = threading.local()
+
+    def _row(self, namespace: str, key: str) -> Optional[sqlite3.Row]:
+        """One cache row through a read connection kept per thread. A scan makes thousands of look-ups, and opening a
+        connection for each one cost more than the look-ups themselves. The statement is closed after every read, so the
+        connection never holds an old snapshot; writes still go through Database.connect()."""
+        conn = getattr(self._local, "conn", None)
+        try:
+            if conn is None:
+                conn = sqlite3.connect(self.db.path, timeout=30)
+                conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA busy_timeout=30000")
+                self._local.conn = conn
+            cur = conn.execute(_SELECT, (namespace, key))
+            try:
+                return cur.fetchone()
+            finally:
+                cur.close()
+        except sqlite3.Error:
+            self._local.conn = None
+            with self.db.connect() as c:
+                return c.execute(_SELECT, (namespace, key)).fetchone()
+
+    def close(self) -> None:
+        """Close this thread's read connection (other threads' connections close when those threads end)."""
+        conn = getattr(self._local, "conn", None)
+        if conn is not None:
+            self._local.conn = None
+            conn.close()
 
     def get(self, namespace: str, key: str, ttl: float | None = None, allow_stale: bool = False) -> Optional[Any]:
-        with self.db.connect() as c:
-            r = c.execute("SELECT payload, fetched_at FROM cache WHERE namespace=? AND key=?", (namespace, key)).fetchone()
+        r = self._row(namespace, key)
         if not r:
             return None
         if ttl is not None and not allow_stale and (time.time() - r["fetched_at"]) > ttl:
@@ -22,8 +54,7 @@ class Cache:
         return json.loads(r["payload"])
 
     def get_with_time(self, namespace: str, key: str) -> Optional[tuple[Any, float]]:
-        with self.db.connect() as c:
-            r = c.execute("SELECT payload, fetched_at FROM cache WHERE namespace=? AND key=?", (namespace, key)).fetchone()
+        r = self._row(namespace, key)
         return (json.loads(r["payload"]), r["fetched_at"]) if r else None
 
     def set(self, namespace: str, key: str, value: Any) -> None:

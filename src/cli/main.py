@@ -317,17 +317,23 @@ def scan(
     quiet: bool = typer.Option(False, "--quiet", "-q", help="Suppress progress output."),
     require_complete: bool = typer.Option(False, "--require-complete", help="Exit 2 when any part of the analysis was skipped or failed."),
     non_interactive: bool = typer.Option(False, "--non-interactive", help="CI mode: plain log lines on stderr, no prompts or animations."),
+    auto_pr: bool = typer.Option(False, "--auto-pr", help="After the scan, approve the low-risk verified upgrades (patch/minor, what-if proven) and open one validated pull request per package. Never merges."),
 ) -> None:
-    """Scan a repository or local folder for CVE and Non-CVE supply-chain risks (read-only).
+    """Scan a repository or local folder for CVE and Non-CVE supply-chain risks (read-only unless --auto-pr).
 
     Examples:\n
       stackparity scan                      scan the current directory\n
       stackparity scan ./service --deep     add NVD, CISA KEV and registry checks\n
       stackparity scan --offline            no network access; coverage gaps are reported\n
+      stackparity scan https://github.com/you/app --auto-pr   open pull requests for the safe upgrades\n
       stackparity scan --non-interactive --format json --out result.json
     """
     if mode not in ("auto", "builtin", "syft", "trivy"):
         raise typer.BadParameter("Choose auto, builtin, syft or trivy", param_hint="--mode")
+    if auto_pr and offline:
+        err_console.print("--auto-pr pushes branches and opens pull requests, which needs the network: drop --offline, "
+                          "or scan offline and run 'stackparity pr --auto --online' afterwards.", markup=False)
+        raise typer.Exit(code=2)
     if not target.startswith("https://") and not Path(target).expanduser().is_dir():
         err_console.print(f"[red]'{target}' is not a directory or an https:// GitHub URL.[/red]")
         raise typer.Exit(code=2)
@@ -380,6 +386,10 @@ def scan(
         _print_scan_summary(result)
         _print_stages(result)
         _next_steps(result)
+
+    if auto_pr:
+        stored = db.load_scan(result["repo"]["scan_id"]) or result  # the lifecycle works on the persisted scan
+        exit_code = _auto_remediate(db, stored, online=False, interactive=interactive) or exit_code
 
     if dashboard:
         dashboard_code = _launch_dashboard(scan_id=result["repo"]["scan_id"], open_browser=interactive)
@@ -436,6 +446,69 @@ def _run_scan(target: str, *, ref: Optional[str] = None, mode: str = "auto", dee
     return result
 
 
+AUTO_STYLE = {"opened": "bold green", "reused": "green", "validated": "green", "approved": "green", "failed": "red", "needs_review": "yellow",
+              "skipped": "dim", "deferred": "yellow"}
+
+
+def _auto_remediate(db, res: dict, *, online: bool, interactive: bool, publish: bool = True, lockfiles: bool = True,
+                    run_tests: bool = False, base: Optional[str] = None) -> int:
+    """--auto-pr / pr --auto: approve the eligible low-risk upgrades and open one validated PR per package. Returns an exit code."""
+    from rich.table import Table
+    from cli import remediate as ui
+    from remediation import auto_pr, lifecycle
+    lifecycle.ensure_schema(db)
+    ops = ["git_remote", "compatibility", "package_manager"] + (["pr_publish"] if publish else [])
+    policy = ui.network_policy(console, res, ops, "Automatic remediation", online=online, interactive=interactive)
+    if publish and not policy.allows("pr_publish"):
+        err_console.print("Automatic pull requests need network access; this scan ran offline. Add --online to allow it.", markup=False)
+        return 2
+    if publish:
+        from remediation import checkout
+        from remediation.worktree_pr import gh_executable
+        if checkout.is_remote(res):  # the managed checkout is created next; only GitHub CLI access can be checked now
+            gh = gh_executable()
+            problems = [] if gh else ["GitHub CLI (gh) is not installed: https://cli.github.com"]
+            if gh and subprocess.run([gh, "auth", "status", "--hostname", "github.com"], capture_output=True, timeout=30, shell=False).returncode != 0:
+                problems.append("GitHub CLI is not authenticated: run 'gh auth login'.")
+        else:
+            root = lifecycle.repo_root_of(res)
+            problems = ui.git_context(root)["problems"] if root else ["The scanned folder is no longer available; rescan it."]
+        if problems:
+            err_console.print("A pull request cannot be opened automatically:", markup=False)
+            for p in problems:
+                err_console.print(f"  - {p}", markup=False)
+            return 2
+    console.print("Automatic remediation: approving only low-risk, what-if-verified upgrades "
+                  f"(allowed version changes: {get_settings().auto_pr_max_semver}); everything else stays in review.", markup=False)
+    status = console.status("Validating each change in an isolated worktree...") if console.is_terminal else None
+    progress = (lambda m: status.update(m)) if status else (lambda m: console.print(m, markup=False))
+    if status:
+        status.start()
+    try:
+        out = auto_pr.run_auto_pr(db, res, ui.actor(), policy=policy, publish=publish, lockfiles=lockfiles, run_tests=run_tests, base=base,
+                                  on_progress=progress)
+    finally:
+        if status:
+            status.stop()
+    if out["error"]:
+        err_console.print(out["error"], markup=False)
+        return 2
+    t = Table(title="Automatic remediation (one change per pull request)")
+    for col in ("ID", "Change", "Result", "Detail"):
+        t.add_column(col)
+    for r in out["rows"]:
+        style = AUTO_STYLE.get(r["status"], "white")
+        detail = r.get("pr_url") or r.get("reason") or ""
+        if r.get("pr_url") and r.get("reason"):
+            detail = f"{r['pr_url']}  ({r['reason']})"
+        t.add_row(ui.safe(r["id"]), ui.safe(r.get("change") or r.get("title") or ""), f"[{style}]{r['status'].replace('_', ' ')}[/]", ui.safe(detail))
+    console.print(t)
+    pending = sum(1 for r in out["rows"] if r["status"] == "needs_review")
+    console.print(f"{out['opened']} pull request(s) opened, {out['reused']} already open, {out['failed']} failed, {pending} left for manual review "
+                  "(stackparity fix --interactive). Pull requests are never merged automatically.", markup=False)
+    return 1 if out["failed"] else 0
+
+
 def _candidate_rows(db, res):
     from remediation import lifecycle
     recs = lifecycle.records(db, res["repo"]["scan_id"])
@@ -464,6 +537,7 @@ def fix(
     yes: bool = typer.Option(False, "--yes", "-y", help="Answer yes to the confirmation prompts of this command."),
     non_interactive: bool = typer.Option(False, "--non-interactive", help="Never prompt; anything needing consent is declined unless --yes."),
     json_out: bool = typer.Option(False, "--json", help="Print candidates and states as JSON."),
+    auto: bool = typer.Option(False, "--auto", help="Approve the low-risk verified upgrades (patch/minor, what-if proven); combine with --apply --to-working-tree to write them."),
 ) -> None:
     """Review, approve and apply remediations. Nothing in your checkout changes without an explicit confirmation.
 
@@ -472,7 +546,8 @@ def fix(
       stackparity fix --interactive           approve / reject / skip each change\n
       stackparity fix --approve REM-001 --reason "reviewed"   record one approval (CI)\n
       stackparity fix --apply                 validate approved changes in an isolated worktree\n
-      stackparity fix --apply --to-working-tree   then write them into your checkout
+      stackparity fix --apply --to-working-tree   then write them into your checkout\n
+      stackparity fix --auto --apply --to-working-tree   approve the low-risk upgrades and write them
     """
     from cli import remediate as ui
     from remediation import lifecycle
@@ -489,6 +564,34 @@ def fix(
     res = _load_scan(db, scan_id)
     lifecycle.ensure_schema(db)
     wanted = {x.upper() for x in proposal_id}
+
+    from remediation import checkout
+    if checkout.is_remote(res) and (auto or approve or choose or interactive_review or apply or export):
+        # a GitHub-URL scan: its changes apply to a checkout of the scanned commit that StackParity manages
+        problem = checkout.prepare(res, ui.network_policy(console, res, ["git_remote"], "Fetching the scanned commit", online=online,
+                                                          interactive=interactive))
+        if problem:
+            err_console.print(problem, markup=False)
+            raise typer.Exit(code=2)
+
+    if auto:
+        from remediation import auto_pr
+        chosen, rows = auto_pr.approve_eligible(db, res, ui.actor())
+        t = Table(title="Automatic approval")
+        for col in ("ID", "Change", "Result", "Why"):
+            t.add_column(col)
+        for r in rows:
+            t.add_row(ui.safe(r["id"]), ui.safe(r.get("change") or ""), f"[{AUTO_STYLE.get(r['status'], 'white')}]{r['status'].replace('_', ' ')}[/]",
+                      ui.safe(r.get("pr_url") or r.get("reason") or ""))
+        console.print(t)
+        console.print(f"{len(chosen)} change(s) approved automatically; the rest stay in review.", markup=False)
+        if not apply:
+            if chosen:
+                console.print("Next: stackparity fix --apply --to-working-tree (write them) or stackparity pr --auto (one PR each).", markup=False)
+            raise typer.Exit(code=0)
+        if not lifecycle.approved(db, res):
+            raise typer.Exit(code=0)
+        lockfiles = True  # an automatic upgrade is only written together with its regenerated, verified lockfile
 
     if choose or approve or reject:
         rows = {c.id: c for c, _ in _candidate_rows(db, res)}
@@ -572,8 +675,9 @@ def pr(
     scan_id: str = typer.Argument("latest", help="Persisted scan ID (default: latest scan of this repository)."),
     base: Optional[str] = typer.Option(None, "--base", help="Base branch for the pull request (default: the repository default)."),
     run_tests: bool = typer.Option(False, "--run-tests", help="Run the project's tests in a network-isolated container (Docker)."),
-    lockfiles: bool = typer.Option(False, "--lockfiles", help="Regenerate and verify lockfiles (npm, pnpm, uv) without running package scripts."),
+    lockfiles: bool = typer.Option(True, "--lockfiles/--no-lockfiles", help="Regenerate and verify lockfiles (npm, pnpm, uv) without running package scripts (default: on; a PR whose lockfile does not match its manifest is not published)."),
     online: bool = typer.Option(False, "--online", help="Allow network access after an --offline scan (needed to push and open the PR)."),
+    auto: bool = typer.Option(False, "--auto", help="Approve the low-risk verified upgrades (patch/minor, what-if proven) and open one pull request per package."),
     allow_stale_lockfile: bool = typer.Option(False, "--allow-stale-lockfile", help="Publish even though a lockfile could not be regenerated."),
     allow_build_code: bool = typer.Option(False, "--allow-build-code", help="Let Poetry/Pipenv build source distributions while locking (runs package code)."),
     yes: bool = typer.Option(False, "--yes", "-y", help="Authorize pushing the branch and opening the pull request without a prompt."),
@@ -581,24 +685,37 @@ def pr(
 ) -> None:
     """Open a pull request with the APPROVED changes, validated in an isolated worktree. Never merges.
 
-    Without GitHub CLI authentication or an 'origin' remote, the validated patch and PR description are exported instead.
+    Works for local folders and for GitHub-URL scans (StackParity fetches the scanned commit into a checkout it manages). Without
+    push access to the repository the branch is pushed to your fork. Without GitHub CLI authentication or an 'origin' remote,
+    the validated patch and PR description are exported instead.
+
+    Examples:\n
+      stackparity pr --auto                   one PR per low-risk verified upgrade (patch/minor)\n
+      stackparity pr                          one PR with every change you approved
     """
     from cli import remediate as ui
-    from remediation import lifecycle
+    from remediation import checkout, lifecycle
 
     interactive = ui.is_interactive(non_interactive)
     db = Database(get_settings().db_path)
     res = _load_scan(db, scan_id)
     lifecycle.ensure_schema(db)
+    if auto:
+        raise typer.Exit(code=_auto_remediate(db, res, online=online, interactive=interactive, lockfiles=lockfiles, run_tests=run_tests, base=base))
+    policy = ui.network_policy(console, res, ["git_remote", "pr_publish", "compatibility", "package_manager"], "Publishing a pull request",
+                               online=online, interactive=interactive)
+    problem = checkout.prepare(res, policy)  # GitHub-URL scan: managed checkout of the scanned commit
+    if problem:
+        err_console.print(problem, markup=False)
+        raise typer.Exit(code=2)
     root = lifecycle.repo_root_of(res)
     if not root or not (root / ".git").exists():
         err_console.print("The scanned directory is not a local Git repository; a pull request cannot be prepared.", markup=False)
         raise typer.Exit(code=2)
     if not lifecycle.approved(db, res):
-        console.print("No approved changes. Review them with 'stackparity fix --interactive' (or approve with 'stackparity fix --approve ID').")
+        console.print("No approved changes. Review them with 'stackparity fix --interactive', approve one with 'stackparity fix --approve ID', "
+                      "or let StackParity choose the low-risk ones with 'stackparity pr --auto'.")
         raise typer.Exit(code=1)
-    policy = ui.network_policy(console, res, ["git_remote", "pr_publish", "compatibility", "package_manager"], "Publishing a pull request",
-                               online=online, interactive=interactive)
     ctx = ui.git_context(root, check_auth=policy.allows("pr_publish"))
     console.print(f"Repository {root}  branch {ctx['branch']}  remote {ctx['remote'] or 'none'}  provider {ctx['provider'] or 'unknown'}  "
                   f"GitHub CLI {'authenticated' if ctx['gh_auth'] else ('installed' if ctx['gh'] else 'not installed')}", markup=False)
@@ -628,11 +745,16 @@ def pr(
             console.print("[yellow]A pull request could not be opened automatically:[/yellow]")
             for p in ctx["problems"]:
                 console.print(f"  - {p}", markup=False)
+        elif not run.error and run.validation_status != "failed":
+            stale = [e["lockfile"] for e in run.lockfiles if not (e["status"] == "regenerated" and e["consistent"])]
+            why = (f"{', '.join(stale)} does not match the changed manifest (pass --lockfiles, or --allow-stale-lockfile to publish anyway)"
+                   if not run.lock_consistent else "publication was not confirmed (pass --yes in non-interactive sessions)")
+            console.print(f"[yellow]No pull request was opened: {ui.safe(why)}.[/yellow]")
         if run.diff:
             console.print(f"Validated patch: {out}\nPull request description: {out.with_suffix('.md')}\n"
                           f"To publish manually: git switch -c {run.branch} && git apply \"{out}\" && git add -A && git commit -m \"{run.pr_title}\" "
                           f"&& git push -u origin {run.branch} && gh pr create --body-file \"{out.with_suffix('.md')}\"", markup=False, soft_wrap=True)
-        raise typer.Exit(code=1 if run.error or run.validation_status == "failed" else 0)
+        raise typer.Exit(code=1)  # nothing was published: never report this as success
     if run.reused_pr:
         console.print(f"[bold green]A pull request for exactly these changes is already open:[/bold green] {run.pr_url}  (nothing was pushed again)")
     else:

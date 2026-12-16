@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Download, Search } from "lucide-react";
 import { humanize, type ThemeTokens } from "../components/themeTokens";
-import type { LockfileResult, RemediationAction, RemediationCandidate, RemediationOptions, ScanResult } from "../types";
+import type { AutoPrRow, LockfileResult, RemediationAction, RemediationCandidate, RemediationOptions, ScanResult } from "../types";
 import { KpiCard } from "./OverviewPage";
 
 type Decision = "approved" | "rejected" | "skipped" | "pending_review";
@@ -26,7 +26,9 @@ export function RemediationPage({
   const [busy, setBusy] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [runTests, setRunTests] = useState(false);
-  const [lockfiles, setLockfiles] = useState(false);
+  // on by default: a pull request whose lockfile does not match its manifest is not published
+  const [lockfiles, setLockfiles] = useState(true);
+  const [autoRows, setAutoRows] = useState<AutoPrRow[] | null>(null);
   const [allowNetwork, setAllowNetwork] = useState(false);
   const [lastRun, setLastRun] = useState<Record<string, unknown> | null>(null);
   const offlineScan = scan.execution_policy?.mode === "offline";
@@ -63,7 +65,7 @@ export function RemediationPage({
   const lastConsistent = lastRun?.lock_consistent !== false;
   const canApply = !!lastRun && typeof lastRun.diff_sha256 === "string" && lastRun.validation_status !== "failed" && !lastRun.applied;
 
-  const run = async (action: RemediationAction) => {
+  const run = async (action: Exclude<RemediationAction, "auto_publish">) => {
     const options: RemediationOptions = { run_tests: runTests, lockfiles, allow_network: offlineScan && allowNetwork };
     if (action === "publish") {
       const stale = lastConsistent ? "" : "\n\nA lockfile will NOT match its manifest (see the validation result).";
@@ -89,6 +91,23 @@ export function RemediationPage({
         : data.pr_url ? `${data.reused_pr ? "Already open" : "Pull request created"}: ${data.pr_url}`
         : data.error ? String(data.error)
         : `Validation: ${data.validation_status} (tests ${data.tests})`);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const autoPublish = async () => {
+    if (!window.confirm("Approve the low-risk, what-if-verified upgrades (patch/minor versions only) and open one pull request per package?"
+      + "\n\nMajor upgrades, pins and High/Critical items stay in review. Pull requests are never merged automatically.")) return;
+    setBusy("auto_publish");
+    setFeedback("Approving low-risk upgrades and validating each in its own worktree... this can take a few minutes.");
+    try {
+      const { ok, data } = await onRun("auto_publish", { run_tests: runTests, allow_network: offlineScan && allowNetwork });
+      const rows = (data.rows as AutoPrRow[] | undefined) ?? [];
+      setAutoRows(rows.length ? rows : null);
+      const review = rows.filter((r) => r.status === "needs_review").length;
+      setFeedback(!ok ? String(data.error)
+        : `${data.opened} pull request(s) opened, ${data.reused} already open, ${data.failed} failed, ${review} left for manual review.`);
     } finally {
       setBusy(null);
     }
@@ -164,6 +183,10 @@ export function RemediationPage({
           title={offlineScan && !allowNetwork ? "This scan ran offline: allow network access to publish" : undefined}>
           {busy === "publish" ? "Publishing..." : "Open pull request"}
         </button>
+        <button type="button" className={btn} disabled={!count((c) => !c.manual) || busy !== null || (offlineScan && !allowNetwork)} onClick={autoPublish}
+          title="Approves only patch/minor upgrades the what-if check proved, then opens one validated pull request per package">
+          {busy === "auto_publish" ? "Opening pull requests..." : "Auto-PR low-risk fixes"}
+        </button>
         {typeof lastRun?.diff === "string" && lastRun.diff && (
           <button type="button" className={btn} onClick={() => download(`${scan.repo.scan_id}-approved.patch`, String(lastRun.diff))}>
             <Download className="w-3.5 h-3.5 inline" /> Validated patch
@@ -174,6 +197,19 @@ export function RemediationPage({
       {feedback && (
         <div role="status" className={`shrink-0 text-xs px-3 py-2 rounded-lg border ${isLight ? "bg-blue-50 text-blue-800 border-blue-200" : "bg-blue-500/10 text-blue-300 border-blue-500/25"}`}>
           {feedback}
+        </div>
+      )}
+      {autoRows && (
+        <div className={`shrink-0 p-3 text-[11px] space-y-1 max-h-48 overflow-auto ${glassCard}`}>
+          <div className={`font-medium ${textPrimary}`}>Automatic remediation (one change per pull request)</div>
+          {autoRows.map((r) => (
+            <div key={r.id} className={["opened", "reused"].includes(r.status) ? (isLight ? "text-emerald-700" : "text-emerald-400")
+              : r.status === "failed" ? (isLight ? "text-red-700" : "text-red-400") : textSecondary}>
+              <b>{r.id}</b> {r.change || r.title} · {humanize(r.status)}
+              {r.pr_url ? <> · <a className="underline" href={r.pr_url} target="_blank" rel="noreferrer noopener">{r.pr_url}</a></> : null}
+              {r.reason ? ` · ${r.reason}` : ""}
+            </div>
+          ))}
         </div>
       )}
       {lastRun && (lastLocks.length > 0 || (lastRun.policy as { mode?: string } | undefined)?.mode === "offline") && (

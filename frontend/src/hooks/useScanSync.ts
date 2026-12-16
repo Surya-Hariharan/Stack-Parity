@@ -107,8 +107,8 @@ export function useScanSync() {
   const runRemediation = useCallback(
     async (action: RemediationAction, options: RemediationOptions): Promise<{ ok: boolean; data: Record<string, unknown> }> => {
       if (!activeId) return { ok: false, data: { error: "No scan is selected." } };
-      // publish and apply each carry their own explicit confirmation; the server rejects them without it
-      const confirm = action === "publish" ? { confirm: "publish" } : action === "apply" ? { confirm: "apply" } : {};
+      // publish, auto_publish and apply each carry their own explicit confirmation; the server rejects them without it
+      const confirm = action === "validate" ? {} : { confirm: action };
       const res = await fetch(`/api/scans/${encodeURIComponent(activeId)}/remediation-actions/${action}`, {
         method: "POST",
         headers: writeHeaders(),

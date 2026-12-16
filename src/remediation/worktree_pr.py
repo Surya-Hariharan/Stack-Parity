@@ -26,9 +26,18 @@ from core.git_manager import GitError, SAFE_CONFIG, run_git
 from core.safe_env import scrubbed_env
 
 
+def _identity(c) -> str:
+    """What a change *is*, independent of the scan that proposed it. Dependency proposals are numbered per scan (REM-NNN), so
+    their id must not be part of it: a later scan of the same commit would otherwise open a duplicate pull request."""
+    if getattr(c, "kind", None) == "dependency":
+        changes = sorted((str(ch.get("package")), str(ch.get("to"))) for ch in (getattr(c, "changes", None) or []))
+        return f"{getattr(c, 'patch_path', '')}|{changes}:{c.patch_sha}"
+    return f"{c.id}:{c.patch_sha}"
+
+
 def _branch_name(cands: list) -> str:
-    """Deterministic for one set of approved changes, so a retry finds the branch (and PR) of an earlier attempt."""
-    digest = hashlib.sha256("\n".join(sorted(f"{c.id}:{c.patch_sha}" for c in cands)).encode()).hexdigest()[:8]
+    """Deterministic for one set of approved changes, so a retry (or a rescan) finds the branch and PR of an earlier attempt."""
+    digest = hashlib.sha256("\n".join(sorted(_identity(c) for c in cands)).encode()).hexdigest()[:8]
     single = cands[0] if len(cands) == 1 and getattr(cands[0], "changes", None) else None
     pkg, ver = (single.changes[0]["package"], single.changes[0]["to"]) if single else ("security", f"{len(cands)}-changes")
     clean = lambda s: re.sub(r"[^a-zA-Z0-9._-]", "-", str(s)).strip("-.")[:40] or "x"  # noqa: E731
@@ -45,11 +54,54 @@ def _remote_git(args: list[str], cwd: Path, timeout: int = 120) -> subprocess.Co
         raise GitError(f"git {args[0]} timed out after {timeout}s") from exc
 
 
-def _push_branch(worktree: Path, branch: str) -> None:
-    """Push the authorized branch (never forced)."""
-    proc = _remote_git(["push", "-u", "origin", f"refs/heads/{branch}:refs/heads/{branch}"], worktree)
+def _push_branch(worktree: Path, branch: str, remote: str = "origin") -> None:
+    """Push the authorized branch (never forced). ``remote`` is a remote name or a fork URL (no config is written for it)."""
+    proc = _remote_git(["push", remote, f"refs/heads/{branch}:refs/heads/{branch}"], worktree)
     if proc.returncode != 0:
-        raise GitError(f"git push failed: {proc.stderr.strip()[:500]}")
+        err = proc.stderr.strip()[:500]
+        hint = ""
+        if any(s in err.lower() for s in ("authentication", "could not read username", "permission denied", "403", "terminal prompts disabled")):
+            hint = " Git has no credentials for github.com over HTTPS: run 'gh auth setup-git' once, then retry."
+        raise GitError(f"git push failed: {err}{hint}")
+
+
+@dataclass
+class PushTarget:
+    """Where the branch goes and where the PR is opened. ``fork`` is set when the user cannot push to the repository."""
+    remote: str = "origin"
+    upstream: Optional[str] = None      # owner/name of the repository the PR targets
+    head_owner: Optional[str] = None    # owner of the pushed branch when it lives on a fork
+    fork: bool = False
+
+
+def push_target(cwd: Path) -> PushTarget:
+    """The user's push permission on origin decides: push there, or to their fork (created if needed) with a cross-repo PR."""
+    try:
+        p = _gh(["repo", "view", "--json", "nameWithOwner,viewerPermission"], cwd, timeout=60)
+        info = json.loads(p.stdout or "{}") if p.returncode == 0 else {}
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        info = {}
+    upstream = info.get("nameWithOwner")
+    if not upstream or info.get("viewerPermission") in ("ADMIN", "MAINTAIN", "WRITE"):
+        return PushTarget(upstream=upstream)
+    login = _gh(["api", "user", "--jq", ".login"], cwd, timeout=60)
+    user = (login.stdout or "").strip() if login.returncode == 0 else ""
+    if not user:
+        raise GitError("You cannot push to " + upstream + " and the GitHub login could not be read to use a fork: run 'gh auth status'.")
+    forked = _gh(["repo", "fork", upstream, "--clone=false", "--remote=false"], cwd, timeout=120)
+    name = upstream.split("/", 1)[1]
+    check = _gh(["repo", "view", f"{user}/{name}", "--json", "nameWithOwner,parent"], cwd, timeout=60)
+    try:
+        fork_info = json.loads(check.stdout or "{}") if check.returncode == 0 else {}
+    except ValueError:
+        fork_info = {}
+    parent = fork_info.get("parent") or {}
+    parent_name = f"{(parent.get('owner') or {}).get('login')}/{parent.get('name')}" if parent else ""
+    if parent_name.lower() != upstream.lower():
+        raise GitError(f"You cannot push to {upstream}, and no fork {user}/{name} of it is available"
+                       + (f" ({(forked.stderr or forked.stdout).strip()[:200]})" if forked.returncode != 0 else "")
+                       + ". Fork it on GitHub (or ask for write access) and retry.")
+    return PushTarget(remote=f"https://github.com/{user}/{name}.git", upstream=upstream, head_owner=user, fork=True)
 
 
 def _gh(args: list[str], cwd: Path, timeout: int = 90) -> subprocess.CompletedProcess:
@@ -57,25 +109,42 @@ def _gh(args: list[str], cwd: Path, timeout: int = 90) -> subprocess.CompletedPr
                           timeout=timeout, shell=False)
 
 
-def remote_state(worktree: Path, branch: str) -> dict:
-    """What already exists on the remote for ``branch``: {branch_sha, tree, pr_url, pr_state}. Read-only."""
-    out: dict = {"branch_sha": None, "tree": None, "pr_url": None, "pr_state": None}
-    ls = _remote_git(["ls-remote", "--heads", "origin", f"refs/heads/{branch}"], worktree, timeout=60)
+def _branch_family(branch: str) -> str:
+    """``stackparity/fix-<pkg>-<version>-`` of a single-package branch: an open PR in this family already proposes the same bump."""
+    return branch.rsplit("-", 1)[0] + "-" if branch.startswith("stackparity/fix-") else branch
+
+
+def remote_state(worktree: Path, branch: str, remote: str = "origin", upstream: Optional[str] = None) -> dict:
+    """What already exists on the remote for ``branch``: {branch_sha, tree, pr_url, pr_state, family_pr}. Read-only.
+
+    ``family_pr`` is an open PR for the same package and target version under another digest (e.g. a lockfile regenerated
+    differently on another day): opening a second one would only duplicate it."""
+    out: dict = {"branch_sha": None, "tree": None, "pr_url": None, "pr_state": None, "family_pr": None}
+    ls = _remote_git(["ls-remote", "--heads", remote, f"refs/heads/{branch}"], worktree, timeout=60)
     if ls.returncode != 0:
         raise GitError(f"git ls-remote failed: {ls.stderr.strip()[:300]}")
     if ls.stdout.strip():
         out["branch_sha"] = ls.stdout.split()[0]
-        fetched = _remote_git(["fetch", "--no-tags", "--depth=1", "origin", f"refs/heads/{branch}"], worktree, timeout=120)
+        fetched = _remote_git(["fetch", "--no-tags", "--depth=1", remote, f"refs/heads/{branch}"], worktree, timeout=120)
         if fetched.returncode == 0:
             out["tree"] = run_git(["rev-parse", "FETCH_HEAD^{tree}"], cwd=worktree, check=False).stdout.strip() or None
+    repo_args = ["--repo", upstream] if upstream else []
     try:
-        p = _gh(["pr", "list", "--head", branch, "--state", "all", "--json", "url,state", "--limit", "5"], worktree, timeout=60)
+        p = _gh(["pr", "list", *repo_args, "--head", branch, "--state", "all", "--json", "url,state", "--limit", "5"], worktree, timeout=60)
         prs = json.loads(p.stdout or "[]") if p.returncode == 0 else []
     except (OSError, ValueError, subprocess.TimeoutExpired):
         prs = []
     if prs:
         best = next((x for x in prs if x.get("state") == "OPEN"), prs[0])
         out["pr_url"], out["pr_state"] = best.get("url"), best.get("state")
+    family = _branch_family(branch)
+    if not out["pr_url"] and family != branch:
+        try:
+            p = _gh(["pr", "list", *repo_args, "--state", "open", "--json", "url,headRefName", "--limit", "100"], worktree, timeout=60)
+            open_prs = json.loads(p.stdout or "[]") if p.returncode == 0 else []
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            open_prs = []
+        out["family_pr"] = next((x.get("url") for x in open_prs if str(x.get("headRefName") or "").startswith(family)), None)
     return out
 
 
@@ -104,6 +173,7 @@ class IsolatedRun:
     published: bool = False
     reused_pr: bool = False
     pushed: bool = False
+    push_remote: str = ""
     error: Optional[str] = None
 
 
@@ -160,11 +230,13 @@ def _isolated_rescan(wt_path: Path, baseline: dict, s) -> dict:
         for sub_dir in ("sbom", "scans", "reports", "graphs"):
             (trial.artifacts_dir / sub_dir).mkdir(parents=True, exist_ok=True)
         trial.data_dir.mkdir(parents=True, exist_ok=True)
+        # The comparison only needs advisory ids, so NVD (CVSS enrichment, rate-limited) is skipped; KEV is cheap and cached.
+        # Look-ups go through the main cache, so validating one change does not repeat a cold scan's OSV/registry requests.
         return scan_local_directory(wt_path, options=ScanOptions(
-            url=str(wt_path), offline=offline, use_nvd=(sources.get("NVD") or {}).get("state") not in (None, "disabled"),
+            url=str(wt_path), offline=offline, use_nvd=False,
             use_kev=(sources.get("CISA KEV") or {}).get("state") not in (None, "disabled"), registry_checks=False,
             metadata_registry=bool(baseline.get("registry_resolution")), investigate=False, remediate=False, sbom_scanner="auto"),
-            settings=trial, db=Database(trial.db_path))
+            settings=trial, db=Database(trial.db_path), cache_db=Database(s.db_path))
 
 
 def _compare(baseline: dict, after: dict, cands: list) -> dict:
@@ -345,8 +417,15 @@ def _run_isolated(repo_root: Path, scan: dict, cands: list, files: dict[str, str
 
 
 def _publish(run: IsolatedRun, wt_path: Path, base_branch: Optional[str]) -> None:
-    """Push and open the PR, reusing what an earlier attempt for the same changes already created. Never force-pushes."""
-    existing = remote_state(wt_path, run.branch)
+    """Push and open the PR, reusing what an earlier attempt for the same changes already created. Never force-pushes.
+
+    Without push permission on origin the branch goes to the user's fork and the PR is opened across repositories."""
+    if not base_branch:  # a managed checkout of a GitHub-URL scan targets the branch that was scanned
+        from remediation.checkout import base_branch as scanned_branch
+        base_branch = scanned_branch(wt_path)
+    target = push_target(wt_path)
+    run.push_remote = "fork " + target.remote if target.fork else "origin"
+    existing = remote_state(wt_path, run.branch, target.remote, target.upstream)
     if existing["pr_url"] and existing["pr_state"] == "OPEN":
         run.pr_url, run.published, run.reused_pr = existing["pr_url"], True, True
         return
@@ -354,26 +433,32 @@ def _publish(run: IsolatedRun, wt_path: Path, base_branch: Optional[str]) -> Non
         run.error = (f"A pull request for exactly these changes already exists ({str(existing['pr_state']).lower()}): {existing['pr_url']}. "
                      "Nothing was pushed; reopen it or change the approved set.")
         return
+    if existing["family_pr"]:
+        run.pr_url, run.published, run.reused_pr = existing["family_pr"], True, True
+        return
     if existing["branch_sha"]:
         mine = run_git(["rev-parse", "HEAD^{tree}"], cwd=wt_path).stdout.strip()
         if existing["tree"] != mine:
-            run.error = (f"origin already has a branch {run.branch} with different content. StackParity never force-pushes; "
-                         "delete that remote branch or approve a different set of changes.")
+            run.error = (f"{'Your fork' if target.fork else 'origin'} already has a branch {run.branch} with different content. StackParity never "
+                         "force-pushes; delete that remote branch or approve a different set of changes.")
             return
         run.pushed = False  # identical content from an earlier attempt whose PR creation failed: reuse it
     else:
-        _push_branch(wt_path, run.branch)
+        _push_branch(wt_path, run.branch, target.remote)
         run.pushed = True
     body_file = wt_path.parent / f"{wt_path.name}-pr-body.md"
     body_file.write_text(run.pr_body, encoding="utf-8")
-    cmd = ["pr", "create", "--title", run.pr_title, "--body-file", str(body_file), "--head", run.branch] + (["--base", base_branch] if base_branch else [])
+    head = f"{target.head_owner}:{run.branch}" if target.fork else run.branch
+    cmd = ["pr", "create", "--title", run.pr_title, "--body-file", str(body_file), "--head", head]
+    cmd += ["--repo", target.upstream] if target.upstream else []
+    cmd += ["--base", base_branch] if base_branch else []
     try:
         proc = _gh(cmd, wt_path)
     finally:
         body_file.unlink(missing_ok=True)
     if proc.returncode != 0:
-        run.error = (f"The branch {run.branch} is on origin, but gh pr create failed: {(proc.stderr or proc.stdout).strip()[:300]}. "
-                     "Run the same command again: the pushed branch is reused, nothing is duplicated.")
+        run.error = (f"The branch {run.branch} is on {'your fork' if target.fork else 'origin'}, but gh pr create failed: "
+                     f"{(proc.stderr or proc.stdout).strip()[:300]}. Run the same command again: the pushed branch is reused, nothing is duplicated.")
         return
     urls = re.findall(r"https://\S+/pull/\d+", proc.stdout)
     run.pr_url = urls[-1] if urls else None

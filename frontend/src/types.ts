@@ -243,7 +243,17 @@ export interface ScanResult {
   };
 }
 
-export type RemediationAction = "validate" | "publish" | "apply";
+export type RemediationAction = "validate" | "publish" | "apply" | "auto_publish";
+
+/** One row of an automatic remediation run: what happened to each planned change and why. */
+export interface AutoPrRow {
+  id: string;
+  title?: string;
+  change?: string;
+  status: "opened" | "reused" | "failed" | "needs_review" | "skipped" | "deferred" | "approved" | "validated";
+  reason?: string;
+  pr_url?: string | null;
+}
 
 export interface RemediationOptions {
   run_tests?: boolean;

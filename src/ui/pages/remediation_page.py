@@ -74,6 +74,29 @@ def _lifecycle_panel(i: dict, result: dict) -> None:
     st.caption(LIFECYCLE_HINT)
 
 
+def _auto_pr_panel(result: dict, eligible_count: int) -> None:
+    """Auto-PR: approve the eligible proposals and open one validated pull request per package (same service as the CLI)."""
+    with st.container(border=True):
+        st.markdown(f"**Auto-PR low-risk fixes** · {eligible_count} eligible proposal(s)")
+        st.caption("Approves only patch/minor upgrades the what-if check proved (no High/Critical findings, no pins), validates each in its own "
+                   "temporary Git worktree with a regenerated lockfile, and opens one pull request per package (on your fork when you cannot "
+                   "push). Everything else stays in review. Nothing is merged.")
+        ok = st.checkbox("I authorize pushing branches and opening pull requests for the eligible proposals", key="auto_pr_consent")
+        if st.button("Open pull requests", disabled=not (ok and eligible_count), type="primary", key="auto_pr_run"):
+            from remediation import auto_pr
+            db = Database(get_settings().db_path)
+            scan = db.load_scan(result["repo"]["scan_id"]) or result
+            with st.spinner("Validating each change in an isolated worktree and opening pull requests..."):
+                from cli.remediate import actor
+                out = auto_pr.run_auto_pr(db, scan, f"{actor()} (streamlit)")
+            if out.get("error"):
+                st.error(out["error"])
+            else:
+                st.success(f"{out['opened']} pull request(s) opened, {out['reused']} already open, {out['failed']} failed.")
+                df([{"ID": x["id"], "Change": x.get("change"), "Result": x["status"].replace("_", " "), "Pull request": x.get("pr_url") or "",
+                     "Detail": x.get("reason") or ""} for x in out["rows"]], height="content")
+
+
 def _local_actions(i: dict, repo: dict, mem, ap, root: str, result: dict) -> None:
     """Local-folder flow, read-only: earlier applications, then a Resolve preview on a clone. Applying is done via the lifecycle."""
     rec = applied_record(root, i)
@@ -168,7 +191,10 @@ def render() -> None:
     vs = rem.get("validation_summary") or {}
     totals = remediation_totals(items, len(r.get("vulnerabilities") or []))
     fixed = totals["fixed_unique"]
-    auto_count = sum(1 for i in items if i.get("automation_tier") == "automated" or i.get("priority") in ("P2", "P3"))
+    from remediation import auto_pr
+    # what Auto-PR would really do with each proposal (the same rule the CLI and the React dashboard apply), with the reason
+    elig = {i["id"]: auto_pr.eligible(r, i) for i in items}
+    auto_count = sum(1 for ok, _ in elig.values() if ok)
     manual_count = len(items) - auto_count
 
     is_local_scan = repo.get("source") == "local"
@@ -193,8 +219,8 @@ def render() -> None:
     else:
         c[0].metric("Proposals", len(items))
         c[1].metric("Findings Fixed", fixed, help="Unique findings the proposals fix; proposals overlap, so this is not the sum of the table's Fixes column")
-        c[2].metric("Auto-PR (Low/Med)", auto_count)
-        c[3].metric("Manual Review (High/Crit)", manual_count)
+        c[2].metric("Auto-PR eligible", auto_count, help="Patch/minor upgrades the what-if check proved, with no High/Critical finding")
+        c[3].metric("Manual review", manual_count)
         c[4].metric("Approved", sum(1 for i in items if approvals.get(i["fingerprint"], {}).get("state") == "approved"))
 
     covered_ids = {f for i in items for f in i.get("finding_ids", [])}
@@ -220,9 +246,11 @@ def render() -> None:
              "Status": "fixed" if (v.get("package_name"), v.get("installed_version"), v.get("primary_id")) in fixed_keys else ("open" if v["finding_id"] in owner else "no automatic fix")}
             for v in sorted(vulns_all, key=lambda v: (sev_rank.get(v.get("severity"), 9), v.get("package_name") or ""))], height="content")
 
+    _auto_pr_panel(r, auto_count)
+
     # Table filter by automation policy
     col_f1, _ = st.columns([1, 2])
-    policy_filter = col_f1.selectbox("Filter by Automation Policy", ["All Proposals", "Automated (Low/Medium)", "Manual Review Required (High/Critical)"])
+    policy_filter = col_f1.selectbox("Filter by Automation Policy", ["All Proposals", "Auto-PR eligible", "Manual review required"])
 
     applied_ids = {k for k, v in (prog["states"].items() if prog else []) if v == "Applied"}
     if applied_ids:
@@ -236,18 +264,19 @@ def render() -> None:
     for i in open_items:
         wi = i.get("what_if") or {}
         ap = approvals.get(i["fingerprint"])
-        tier = i.get("automation_tier") or ("manual_review" if i.get("priority") in ("P0", "P1") else "automated")
-        policy_label = "Manual Review" if tier == "manual_review" else "Auto-PR"
+        ok, why = elig.get(i["id"], (False, ""))
+        policy_label = "Auto-PR eligible" if ok else "Manual review"
 
-        if policy_filter == "Automated (Low/Medium)" and tier != "automated":
+        if policy_filter == "Auto-PR eligible" and not ok:
             continue
-        if policy_filter == "Manual Review Required (High/Critical)" and tier != "manual_review":
+        if policy_filter == "Manual review required" and ok:
             continue
 
         rows.append({
             "ID": i["id"],
             "Priority": i["priority"],
             "Policy": policy_label,
+            "Why": why,
             "Action": i["action"],
             "Proposal": i["title"],
             "Fixes": len(wi.get("fixed", [])) if wi else "n/a",
@@ -263,7 +292,7 @@ def render() -> None:
     pick = st.selectbox(
         "Select Proposal to Inspect",
         [i["id"] for i in open_items],
-        format_func=lambda x: next(f"{x} · {i['priority']} · {'[Auto]' if i.get('automation_tier') == 'automated' else '[Manual]'} {i['title']}" for i in open_items if i["id"] == x),
+        format_func=lambda x: next(f"{x} · {i['priority']} · {'[Auto-PR eligible]' if elig.get(i['id'], (False,))[0] else '[Review]'} {i['title']}" for i in open_items if i["id"] == x),
     )
     i = next(x for x in open_items if x["id"] == pick)
     wi, val = i.get("what_if") or {}, i.get("validation") or {}

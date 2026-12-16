@@ -144,20 +144,41 @@ def _min_fix(eco: str, findings: list[dict]) -> Optional[str]:
     return best
 
 
+def _split_after(after_all: list[dict], nodes) -> list[dict]:
+    """The findings of a batched ``check_nodes`` that belong to ``nodes`` (matching is per (ecosystem, name, version))."""
+    keys = {(e, normalize_name(e, n), v) for e, n, v in nodes}
+    return [f for f in after_all if (f["ecosystem"], normalize_name(f["ecosystem"], f["package"]), f["version"]) in keys]
+
+
+def _map(fn, items: list, workers: int = 8) -> list:
+    """``fn`` over ``items`` concurrently (network look-ups), results in input order."""
+    if len(items) <= 1:
+        return [fn(x) for x in items]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=min(workers, len(items))) as ex:
+        return list(ex.map(fn, items))
+
+
 def search_upgrade(ctx: PlanContext, eco: str, name: str, cur: str, group_findings: list[dict], itself: list[dict]) -> Optional[dict]:
-    """Parent-upgrade search. Returns {version, nodes, after, remaining_ids, tried} for the best candidate, or None."""
+    """Parent-upgrade search. Returns {version, nodes, after, remaining_ids, tried} for the best candidate, or None.
+
+    The registry trees of all candidates are fetched concurrently and re-matched against OSV in one batch; candidates are then
+    evaluated in the same order (and with the same early stop) as a one-by-one search, so the chosen version is unchanged."""
     target_ids = _ids(group_findings)
     min_version = _min_fix(eco, itself) if itself else None
     vs = list_versions(ctx.http, ctx.cache, eco, name)
     cands = drop_deprecated(ctx.http, ctx.cache, eco, name, candidates(eco, cur, vs, min_version=min_version)[:ctx.max_candidates])
+    if not cands:
+        return None
+    trees = _map(lambda c: _tree_nodes(ctx, eco, name, c), cands)
+    try:
+        after_all = check_nodes(ctx.osv, {n for nodes in trees for n in nodes})
+    except RuntimeError:
+        return None
     best = None
     tried = []
-    for cand in cands:
-        nodes = _tree_nodes(ctx, eco, name, cand)
-        try:
-            after = check_nodes(ctx.osv, nodes)
-        except RuntimeError:
-            return best
+    for cand, nodes in zip(cands, trees):
+        after = _split_after(after_all, nodes)
         remaining = {i for f in after for i in f["ids"] + [f["id"]]} & target_ids
         newhigh = [f for f in after if SEV_RANK.get(f["severity"], 0) >= 3 and not ({*f["ids"], f["id"]} & target_ids)
                    and not any(normalize_name(eco, f["package"]) == normalize_name(eco, g["package_name"]) for g in ctx.vulns)]
@@ -190,11 +211,13 @@ def plan_pins(ctx: PlanContext, eco: str, children: list[dict]) -> Optional[dict
         vs = list_versions(ctx.http, ctx.cache, eco, pkg)
         cands = drop_deprecated(ctx.http, ctx.cache, eco, pkg, [mf] + [v for v in candidates(eco, cur, vs, min_version=mf, same_major=4, other_major=2) if v != mf])
         ok = fallback = None
-        for cand in cands[:8]:
-            try:
-                after = check_nodes(ctx.osv, [(eco, pkg, cand)])
-            except RuntimeError:
-                return None
+        cands = cands[:8]
+        try:  # one OSV batch for every candidate of this package, evaluated in order below
+            batch = check_nodes(ctx.osv, [(eco, pkg, c) for c in cands])
+        except RuntimeError:
+            return None
+        for cand in cands:
+            after = _split_after(batch, [(eco, pkg, cand)])
             if {i for f in after for i in f["ids"] + [f["id"]]} & target:
                 continue
             new_high = sum(1 for f in after if SEV_RANK.get(f["severity"], 0) >= 3)

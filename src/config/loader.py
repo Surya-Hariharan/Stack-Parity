@@ -34,6 +34,8 @@ TUNABLES: dict[str, tuple[type, float, float, str]] = {
     "nvd_max_cves_no_key": (int, 0, 1000, "NVD CVE lookups without an API key"),
     "nvd_max_cves_with_key": (int, 0, 5000, "NVD CVE lookups with an API key"),
     "metadata_budget_s": (int, 5, 1800, "registry metadata look-up budget per scan (seconds)"),
+    "metadata_workers": (int, 1, 64, "parallel registry metadata requests"),
+    "http_pool_size": (int, 4, 256, "keep-alive HTTP connections per host"),
     "scan_cache_ttl_s": (int, 0, 31_536_000, "reuse a stored scan of the same commit for at most this long (seconds)"),
     "workspace_max_age_s": (int, 60, 604_800, "orphaned clone workspaces older than this are deleted (seconds)"),
     "keep_scans_per_repo": (int, 1, 1000, "scans kept per repository"),
@@ -41,13 +43,16 @@ TUNABLES: dict[str, tuple[type, float, float, str]] = {
     "investigator_max_steps": (int, 1, 12, "tool calls per LLM investigation"),
     "remediation_max_groups": (int, 0, 500, "source-package groups planned per scan"),
     "remediation_budget_s": (int, 10, 1800, "time budget for remediation planning (seconds)"),
+    "remediation_workers": (int, 1, 32, "source-package groups planned concurrently"),
+    "auto_pr_max_prs": (int, 0, 100, "pull requests opened per --auto-pr run"),
+    "remediation_checkout_max_age_s": (int, 3600, 31_536_000, "managed checkouts of GitHub-URL scans are deleted after this (seconds)"),
     "cache_max_rows": (int, 1000, 50_000_000, "upper bound for rows in the TTL cache"),
     "cache_max_age_days": (int, 1, 3650, "cache rows older than this are purged"),
     "max_paths_per_target": (int, 1, 500, "dependency paths kept per finding"),
     "max_path_depth": (int, 2, 200, "deepest dependency path enumerated"),
     "dashboard_port": (int, 1, 65535, "localhost port of the dashboard"),
 }
-STRINGS = {"syft_bin": "Syft executable", "trivy_bin": "Trivy executable", "llm_model": "optional LLM model name (default per provider)", "llm_provider": "optional LLM provider (auto-detected from LLM_API_KEY)", "llm_base_url": "base URL for an OpenAI-compatible LLM endpoint"}
+STRINGS = {"syft_bin": "Syft executable", "trivy_bin": "Trivy executable", "llm_model": "optional LLM model name (default per provider)", "llm_provider": "optional LLM provider (auto-detected from LLM_API_KEY)", "llm_base_url": "base URL for an OpenAI-compatible LLM endpoint", "auto_pr_max_semver": "version changes --auto-pr may approve (comma separated: patch, minor, major)"}
 PATHS = {"data_dir": "SQLite database folder", "workspace_dir": "temporary clone folder"}
 SECRETS = {"nvd_api_key", "llm_api_key", "anthropic_api_key"}
 ROOT = Path(__file__).resolve().parent.parent.parent  # repository root (src/config/ -> repo)
@@ -117,8 +122,8 @@ def apply(settings: Any) -> Any:
         sources[name] = "default"
     for name in STRINGS:
         raw, src = pick(name)
-        legacy = {"syft_bin": "SYFT_BIN", "trivy_bin": "TRIVY_BIN", "llm_model": "LLM_MODEL", "llm_provider": "LLM_PROVIDER", "llm_base_url": "LLM_BASE_URL"}[name]
-        if src == "default" and os.environ.get(legacy):
+        legacy = {"syft_bin": "SYFT_BIN", "trivy_bin": "TRIVY_BIN", "llm_model": "LLM_MODEL", "llm_provider": "LLM_PROVIDER", "llm_base_url": "LLM_BASE_URL"}.get(name)
+        if src == "default" and legacy and os.environ.get(legacy):
             raw, src = os.environ[legacy], "env"
         if src != "default" and isinstance(raw, str) and raw.strip():
             setattr(settings, name, raw.strip())

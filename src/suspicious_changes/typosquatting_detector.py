@@ -29,19 +29,41 @@ def _strip_seps(s: str) -> str:
     return re.sub(r"[-_.]+", "", s)
 
 
+_REF_CACHE: dict[tuple, tuple[list[tuple[str, str, str]], frozenset]] = {}
+
+
+def _prepared_refs(eco: str, refs: list[str]) -> tuple[list[tuple[str, str, str]], frozenset]:
+    """[(ref, normalized, separator-free)] and the normalized set, computed once per reference list (not once per package)."""
+    key = (eco, tuple(refs))
+    hit = _REF_CACHE.get(key)
+    if hit is None:
+        rows = [(ref, r, _strip_seps(r)) for ref in refs for r in [normalize_name(eco, ref)]]
+        hit = _REF_CACHE[key] = (rows, frozenset(r for _, r, _ in rows))
+    return hit
+
+
 def candidate_matches(eco: str, name: str, refs: list[str]) -> list[dict]:
     """Return similarity candidates for ``name`` against reference names of the same ecosystem."""
     n = normalize_name(eco, name)
     out = []
-    popular_set = {normalize_name(eco, r) for r in refs}
+    prepared, popular_set = _prepared_refs(eco, refs)
+    n_seps = _strip_seps(n)
+    n_glyphs = [(a, b) for a, b in HOMOGLYPHS if len(n) >= 4 and a in n]
 
-    for ref in refs:
-        r = normalize_name(eco, ref)
+    for ref, r, r_seps in prepared:
         if n == r:
             continue
         if eco == "npm" and n.startswith("@") != r.startswith("@"):
             continue
-        dist = DamerauLevenshtein.distance(n, r)
+        dist = DamerauLevenshtein.distance(n, r, score_cutoff=2)  # stops early; any value above 2 means "more than 2 edits"
+        # Every technique below needs one of: <= 2 edits, one name containing the other (numeric fork, affix), the safe/safer
+        # companion form, a separator-only difference or a look-alike substitution. Anything else matches nothing, so the
+        # regular expressions and affix comparisons are skipped for it (this loop runs packages x reference names).
+        if (dist > 2 and r not in n and n not in r and n_seps != r_seps and not (n.startswith("safe") and r.startswith("safe"))
+                and not any(n.replace(a, b) == r for a, b in n_glyphs)):
+            continue
+        if dist > 2:
+            dist = DamerauLevenshtein.distance(n, r)  # exact value for the similarity score of a remaining candidate
         longest = max(len(n), len(r))
         sim = round((1 - dist / longest) * 100, 1)
         techniques: list[str] = []
@@ -58,7 +80,7 @@ def candidate_matches(eco: str, name: str, refs: list[str]) -> list[dict]:
             base += 0
 
         # 2. Separator normalization (e.g. object-assign vs object.assign)
-        elif _strip_seps(n) == _strip_seps(r):
+        elif n_seps == r_seps:
             techniques.append("separator variant")
             is_convention = True
             convention_type = "separator_variant"
